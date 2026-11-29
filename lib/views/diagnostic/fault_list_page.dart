@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/enums.dart';
 import '../../models/notification.dart';
+import '../../services/vehicle_session.dart';
 import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
 import '../../ui/widgets/meko_app_bar.dart';
@@ -10,11 +11,18 @@ import '../../ui/widgets/meko_app_bar.dart';
 ///
 /// Each card shows the OBD2 code, severity badge, and raw code.
 /// Tapping a card navigates to the Fault Detail page.
+///
+/// Shows the codes from the latest [VehicleSession] scan; until a scan has
+/// run it falls back to demo data.
 class FaultListPage extends StatelessWidget {
-  const FaultListPage({super.key});
+  const FaultListPage({super.key, this.session});
+
+  /// Defaults to [VehicleSession.instance]; injectable for tests.
+  final VehicleSession? session;
 
   @override
   Widget build(BuildContext context) {
+    final session = this.session ?? VehicleSession.instance;
     return DefaultTabController(
       length: 3,
       child: Scaffold(
@@ -40,21 +48,17 @@ class FaultListPage extends StatelessWidget {
                     icon: Icon(Icons.warning_amber_rounded, size: 22),
                     text: 'Medium',
                   ),
-                  Tab(
-                    icon: Icon(Icons.info_outline, size: 22),
-                    text: 'Low',
-                  ),
+                  Tab(icon: Icon(Icons.info_outline, size: 22), text: 'Low'),
                 ],
               ),
             ),
 
             // --- Notification Lists ---
-            const Expanded(
+            Expanded(
               child: TabBarView(
                 children: [
-                  _DtcListView(severity: NotificationSeverity.high),
-                  _DtcListView(severity: NotificationSeverity.medium),
-                  _DtcListView(severity: NotificationSeverity.low),
+                  for (final severity in NotificationSeverity.values)
+                    _DtcListView(severity: severity, session: session),
                 ],
               ),
             ),
@@ -67,9 +71,10 @@ class FaultListPage extends StatelessWidget {
 
 /// Scrollable list of DTC notification cards filtered by severity.
 class _DtcListView extends StatelessWidget {
-  const _DtcListView({required this.severity});
+  const _DtcListView({required this.severity, required this.session});
 
   final NotificationSeverity severity;
+  final VehicleSession session;
 
   // TODO: Replace with real data from Supabase
   final List<DtcNotification> _demoNotifications = const [
@@ -98,8 +103,15 @@ class _DtcListView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final items =
-        _demoNotifications.where((n) => n.severity == severity).toList();
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) =>
+          _buildList(session.faultNotifications ?? _demoNotifications),
+    );
+  }
+
+  Widget _buildList(List<DtcNotification> notifications) {
+    final items = notifications.where((n) => n.severity == severity).toList();
 
     if (items.isEmpty) {
       return Center(

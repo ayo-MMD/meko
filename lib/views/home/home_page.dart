@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../models/enums.dart';
+import '../../services/vehicle_session.dart';
 import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
 
@@ -7,15 +9,37 @@ import '../../ui/theme/meko_text_styles.dart';
 ///
 /// This is the primary landing page after onboarding, sitting inside
 /// the MainShell bottom navigation wrapper.
+///
+/// Fault counts come from the latest [VehicleSession] scan; until a scan has
+/// run they fall back to demo values.
 class HomePage extends StatelessWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.session});
+
+  /// Defaults to [VehicleSession.instance]; injectable for tests.
+  final VehicleSession? session;
 
   @override
   Widget build(BuildContext context) {
-    // TODO: Replace with real data from Supabase
-    const totalFaults = 4;
-    const highRiskFaults = 2;
-    const midRiskFaults = 2;
+    final session = this.session ?? VehicleSession.instance;
+    return ListenableBuilder(
+      listenable: session,
+      builder: (context, _) => _buildDashboard(session),
+    );
+  }
+
+  Widget _buildDashboard(VehicleSession session) {
+    final faults = session.faultNotifications;
+    int count(NotificationSeverity severity) =>
+        faults!.where((f) => f.severity == severity).length;
+
+    // TODO: Replace demo fallbacks with real data from Supabase
+    final totalFaults = faults?.length ?? 4;
+    final highRiskFaults = faults == null
+        ? 2
+        : count(NotificationSeverity.high);
+    final midRiskFaults = faults == null
+        ? 2
+        : count(NotificationSeverity.medium);
     const averageMpg = '30';
     const garageName = 'Ratcliff Autos';
     const garageAddress = '8-10 Sydenam close,\nSE27 5ZU';
@@ -60,7 +84,7 @@ class HomePage extends StatelessWidget {
               const SizedBox(height: 24),
 
               // --- High / Mid Risk Cards ---
-              const Row(
+              Row(
                 children: [
                   Expanded(
                     child: _StatCard(
@@ -69,7 +93,7 @@ class HomePage extends StatelessWidget {
                       borderColor: MekoColors.severityHigh,
                     ),
                   ),
-                  SizedBox(width: 16),
+                  const SizedBox(width: 16),
                   Expanded(
                     child: _StatCard(
                       value: '$midRiskFaults',

@@ -51,24 +51,30 @@ class FaultDetailPage extends StatelessWidget {
               ),
             ),
 
+            // --- AI description (from the Make.com analysis) ---
+            if (notification.description case final description?) ...[
+              const SizedBox(height: 24),
+              Text(
+                description,
+                style: MekoTextStyles.bodyLarge.copyWith(
+                  color: MekoColors.textPrimary,
+                ),
+                textAlign: TextAlign.center,
+              ),
+            ],
+
             const SizedBox(height: 32),
 
             // --- Status ---
             if (notification.status != null) ...[
-              _InfoRow(
-                label: 'Status',
-                value: notification.status!.label,
-              ),
+              _InfoRow(label: 'Status', value: notification.status!.label),
               const SizedBox(height: 16),
             ],
 
             // --- Raw Code ---
             if (notification.rawCode != null &&
                 notification.rawCode!.isNotEmpty) ...[
-              _InfoRow(
-                label: 'Raw Code',
-                value: notification.rawCode!,
-              ),
+              _InfoRow(label: 'Raw Code', value: notification.rawCode!),
               const SizedBox(height: 16),
             ],
 
@@ -97,6 +103,8 @@ class FaultDetailPage extends StatelessWidget {
 
   IconData _severityIcon(NotificationSeverity sev) {
     switch (sev) {
+      case NotificationSeverity.critical:
+        return Icons.error_rounded;
       case NotificationSeverity.high:
         return Icons.warning_rounded;
       case NotificationSeverity.medium:
@@ -108,6 +116,7 @@ class FaultDetailPage extends StatelessWidget {
 
   Color _severityColor(NotificationSeverity sev) {
     switch (sev) {
+      case NotificationSeverity.critical:
       case NotificationSeverity.high:
         return MekoColors.severityHigh;
       case NotificationSeverity.medium:

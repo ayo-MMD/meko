@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../services/supabase_service.dart';
+import '../../services/vehicle_session.dart';
 import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
 import '../../ui/widgets/meko_app_bar.dart';
@@ -86,7 +88,8 @@ class SettingsPage extends StatelessWidget {
                   builder: (ctx) => AlertDialog(
                     title: const Text('Reset Data'),
                     content: const Text(
-                        'This will clear all vehicle data and return to setup. Continue?'),
+                      'This will clear all vehicle data and return to setup. Continue?',
+                    ),
                     actions: [
                       TextButton(
                         onPressed: () => Navigator.of(ctx).pop(),
@@ -113,9 +116,11 @@ class SettingsPage extends StatelessWidget {
             // --- Sign Out ---
             _SettingsOption(
               label: 'Sign out',
-              onTap: () {
-                // TODO: Sign out from Supabase
-                Navigator.of(context).pushNamedAndRemoveUntil(
+              onTap: () async {
+                final navigator = Navigator.of(context);
+                await SupabaseService.signOut();
+                await VehicleSession.instance.clear();
+                navigator.pushNamedAndRemoveUntil(
                   '/authenticationPage',
                   (route) => false,
                 );
@@ -130,10 +135,7 @@ class SettingsPage extends StatelessWidget {
 
 /// A tappable settings row matching the mockup style.
 class _SettingsOption extends StatelessWidget {
-  const _SettingsOption({
-    required this.label,
-    required this.onTap,
-  });
+  const _SettingsOption({required this.label, required this.onTap});
 
   final String label;
   final VoidCallback onTap;

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../models/enums.dart';
+import '../../models/obd_session.dart';
 import '../../services/vehicle_session.dart';
 import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
@@ -36,7 +37,7 @@ class HomePage extends StatelessWidget {
     final totalFaults = faults?.length ?? 4;
     final highRiskFaults = faults == null
         ? 2
-        : count(NotificationSeverity.high);
+        : faults.where((f) => f.severity.isHighRisk).length;
     final midRiskFaults = faults == null
         ? 2
         : count(NotificationSeverity.medium);
@@ -105,6 +106,13 @@ class HomePage extends StatelessWidget {
               ),
 
               const SizedBox(height: 32),
+
+              // --- Live engine data (while a vehicle is connected) ---
+              if (session.isConnected || session.liveTelemetry.value != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 32),
+                  child: _LiveDataCard(session: session),
+                ),
 
               // --- Fuel Efficiency Section ---
               Align(
@@ -295,6 +303,105 @@ class _StatCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Live RPM and coolant readings streamed from the connected vehicle.
+class _LiveDataCard extends StatelessWidget {
+  const _LiveDataCard({required this.session});
+
+  final VehicleSession session;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<LiveTelemetry?>(
+      valueListenable: session.liveTelemetry,
+      builder: (context, live, _) {
+        final streaming = session.isStreaming;
+        final rpm = live?.engineRpm;
+        final coolant = live?.coolantTemperatureCelsius;
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: MekoColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: streaming
+                          ? MekoColors.success
+                          : MekoColors.iconInactive,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    streaming ? 'Live engine data' : 'Last engine data',
+                    style: MekoTextStyles.bodyMedium.copyWith(
+                      color: MekoColors.textPrimary,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(
+                    child: _LiveValue(
+                      label: 'Engine RPM',
+                      value: rpm == null ? '—' : rpm.round().toString(),
+                    ),
+                  ),
+                  Expanded(
+                    child: _LiveValue(
+                      label: 'Coolant',
+                      value: coolant == null ? '—' : '$coolant °C',
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _LiveValue extends StatelessWidget {
+  const _LiveValue({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          value,
+          style: MekoTextStyles.statLarge.copyWith(
+            color: MekoColors.textPrimary,
+          ),
+        ),
+        Text(
+          label,
+          style: MekoTextStyles.bodySmall.copyWith(
+            color: MekoColors.textSecondary,
+          ),
+        ),
+      ],
     );
   }
 }

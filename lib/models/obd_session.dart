@@ -21,6 +21,24 @@ class ObdAdapterInfo {
       'ObdAdapterInfo($adapterVersion, ${supportedPids.length} PIDs)';
 }
 
+/// Latest live engine readings streamed while a vehicle is connected.
+class LiveTelemetry {
+  const LiveTelemetry({
+    required this.updatedAt,
+    this.engineRpm,
+    this.coolantTemperatureCelsius,
+  });
+
+  /// `null` when the last read failed (e.g. `NO DATA` with the engine off).
+  final double? engineRpm;
+  final int? coolantTemperatureCelsius;
+  final DateTime updatedAt;
+
+  @override
+  String toString() =>
+      'LiveTelemetry(rpm: $engineRpm, coolant: $coolantTemperatureCelsius °C)';
+}
+
 /// One command/response pair on the wire, kept for diagnostics.
 class ObdExchange {
   const ObdExchange({

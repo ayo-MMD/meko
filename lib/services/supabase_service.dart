@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../core/constants.dart';
 import '../core/env_config.dart';
 import '../core/exceptions.dart';
 import '../models/app_user.dart';
@@ -185,24 +186,121 @@ class SupabaseService {
     }
   }
 
-  /// Fetches a user record joined with customer and vehicle data (`*, customer(*), vehicle(*)`).
+  // ---------------------------------------------------------------------------
+  // Magic Link authentication
+  // ---------------------------------------------------------------------------
+
+  /// `true` once [init] has completed (false in widget tests).
+  static bool get isReady {
+    try {
+      return Supabase.instance.isInitialized;
+    } catch (_) {
+      return false; // Supabase.instance asserts when not initialised
+    }
+  }
+
+  /// The signed-in session, or `null` (also when Supabase is not ready).
+  static Session? get currentSession =>
+      isReady ? client.auth.currentSession : null;
+
+  /// Auth events (`signedIn` fires when the Magic Link deep link is opened),
+  /// or `null` when Supabase is not ready.
+  static Stream<AuthState>? get authStateChanges =>
+      isReady ? client.auth.onAuthStateChange : null;
+
+  /// Emails a Magic Link to [email]. Opening it on this device deep-links
+  /// back to [AppConstants.authRedirectUrl], where supabase_flutter completes
+  /// the PKCE sign-in and emits [AuthChangeEvent.signedIn].
   ///
-  /// Runs under RLS as the current session. With no signed-in session (the
-  /// app currently has none: onboarding is an anonymous RPC) RLS should hide
-  /// every `user` row, so this returns `null` until the profile is served by
-  /// an authorised path (signed-in session or a server-side function).
+  /// Returns `null` on success, otherwise a user-facing error message.
+  static Future<String?> sendMagicLink(String email) async {
+    try {
+      await client.auth.signInWithOtp(
+        email: email,
+        emailRedirectTo: AppConstants.authRedirectUrl,
+        shouldCreateUser: true,
+      );
+      return null;
+    } catch (e) {
+      debugPrint('Error sending magic link: $e');
+      return describeAuthError(e);
+    }
+  }
+
+  /// User-facing explanation of a failed Magic Link request.
+  @visibleForTesting
+  static String describeAuthError(Object error) {
+    if (error is AuthException) {
+      final message = error.message.toLowerCase();
+      if (error.statusCode == '429' || message.contains('rate limit')) {
+        return 'Too many sign-in emails have been sent. Please wait a few '
+            'minutes and try again.';
+      }
+      if (message.contains('not authorized') ||
+          message.contains('not allowed')) {
+        return 'This email address cannot receive sign-in links yet. '
+            "(Supabase's built-in email service only sends to your project "
+            'team; configure custom SMTP to email customers.)';
+      }
+      return error.message;
+    }
+    return 'Could not send the sign-in link. Check your connection and try '
+        'again.';
+  }
+
+  /// Loads the signed-in customer's profile (RLS limits it to their own
+  /// row). Returns `null` when signed out.
+  static Future<AppUser?> loadCurrentUserProfile() async {
+    final email = currentSession?.user.email;
+    if (email == null || email.isEmpty) return null;
+    final user = await getUserWithRelations(email: email);
+    debugPrint(
+      user == null
+          ? 'Profile: no row visible for the signed-in customer '
+                '(has the RLS migration been run?)'
+          : 'Profile loaded: ${user.vehicles.length} vehicle(s)',
+    );
+    return user;
+  }
+
+  /// Signs out on this device and forgets the cached profile.
+  static Future<void> signOut() async {
+    currentUser = null;
+    if (!isReady) return;
+    try {
+      await client.auth.signOut();
+    } catch (e) {
+      debugPrint('Error signing out: $e');
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Profile
+  // ---------------------------------------------------------------------------
+
+  /// Profile columns the app needs (deliberately excludes `password`).
+  static const String _profileColumns =
+      'id, created_at, email, phone_number, fullname, address, status, '
+      'customer(*), vehicle(*)';
+
+  /// Fetches a user record joined with customer and vehicle data.
+  ///
+  /// Runs under RLS as the current session: once signed in via Magic Link,
+  /// a customer can read only their own row. Without a session it returns
+  /// `null`. Email matching is case-insensitive (Supabase Auth lowercases
+  /// addresses).
   static Future<AppUser?> getUserWithRelations({
     String? userId,
     String? email,
   }) async {
     try {
-      final query = client.from('user').select('*, customer(*), vehicle(*)');
+      final query = client.from('user').select(_profileColumns);
 
       final dynamic response;
       if (userId != null && userId.isNotEmpty) {
         response = await query.eq('id', userId).maybeSingle();
       } else if (email != null && email.isNotEmpty) {
-        response = await query.eq('email', email).maybeSingle();
+        response = await query.ilike('email', email).maybeSingle();
       } else {
         return null;
       }

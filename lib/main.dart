@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import 'app.dart';
+import 'routing/app_router.dart';
 import 'services/supabase_service.dart';
 
 Future<void> main() async {
@@ -13,5 +16,15 @@ Future<void> main() async {
   // Initialise Supabase with credentials from .env
   await SupabaseService.init();
 
-  runApp(const MekoApp());
+  // Magic Link sessions persist across launches: skip the login screen.
+  final signedIn = SupabaseService.currentSession != null;
+  if (signedIn) unawaited(SupabaseService.loadCurrentUserProfile());
+
+  runApp(
+    MekoApp(
+      initialRoute: signedIn
+          ? AppRouter.connectVehicle
+          : AppRouter.authenticationPage,
+    ),
+  );
 }

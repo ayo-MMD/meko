@@ -39,6 +39,16 @@ class AppConstants {
   static const Duration obdSimulatorConnectTimeout = Duration(seconds: 5);
 
   // ---------------------------------------------------------------------------
+  // Authentication (Magic Link)
+  // ---------------------------------------------------------------------------
+
+  /// Deep link the Magic Link email redirects to. Allowed by the
+  /// `meko://meko.com/**` entry under Supabase → Authentication → URL
+  /// Configuration → Redirect URLs, and must match the URL scheme in
+  /// Info.plist / AndroidManifest.xml.
+  static const String authRedirectUrl = 'meko://meko.com/connectVehicle';
+
+  // ---------------------------------------------------------------------------
   // Supabase Tables (SKILL.md §4)
   // ---------------------------------------------------------------------------
 

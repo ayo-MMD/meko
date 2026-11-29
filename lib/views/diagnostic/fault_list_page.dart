@@ -57,8 +57,18 @@ class FaultListPage extends StatelessWidget {
             Expanded(
               child: TabBarView(
                 children: [
-                  for (final severity in NotificationSeverity.values)
-                    _DtcListView(severity: severity, session: session),
+                  _DtcListView(
+                    severity: NotificationSeverity.high,
+                    session: session,
+                  ),
+                  _DtcListView(
+                    severity: NotificationSeverity.medium,
+                    session: session,
+                  ),
+                  _DtcListView(
+                    severity: NotificationSeverity.low,
+                    session: session,
+                  ),
                 ],
               ),
             ),
@@ -111,7 +121,16 @@ class _DtcListView extends StatelessWidget {
   }
 
   Widget _buildList(List<DtcNotification> notifications) {
-    final items = notifications.where((n) => n.severity == severity).toList();
+    // The "High" tab also lists CRITICAL faults, most severe first.
+    final items =
+        notifications
+            .where(
+              (n) => severity == NotificationSeverity.high
+                  ? n.severity.isHighRisk
+                  : n.severity == severity,
+            )
+            .toList()
+          ..sort((a, b) => a.severity.index.compareTo(b.severity.index));
 
     if (items.isEmpty) {
       return Center(
@@ -130,7 +149,10 @@ class _DtcListView extends StatelessWidget {
       separatorBuilder: (_, __) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         final notification = items[index];
-        return _DtcCard(notification: notification);
+        return _DtcCard(
+          notification: notification,
+          analysing: session.isAnalysing(notification.code),
+        );
       },
     );
   }
@@ -138,9 +160,12 @@ class _DtcListView extends StatelessWidget {
 
 /// A single DTC notification card in the list.
 class _DtcCard extends StatelessWidget {
-  const _DtcCard({required this.notification});
+  const _DtcCard({required this.notification, this.analysing = false});
 
   final DtcNotification notification;
+
+  /// The code is with the Make.com AI scenario; its description is pending.
+  final bool analysing;
 
   @override
   Widget build(BuildContext context) {
@@ -193,7 +218,38 @@ class _DtcCard extends StatelessWidget {
                 ),
               ],
             ),
-            if (notification.rawCode != null) ...[
+            if (notification.description case final description?) ...[
+              const SizedBox(height: 8),
+              Text(
+                description,
+                style: MekoTextStyles.bodyMedium.copyWith(
+                  color: MekoColors.textPrimary,
+                ),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ] else if (analysing) ...[
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: MekoColors.textSecondary,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Analysing with AI…',
+                    style: MekoTextStyles.bodySmall.copyWith(
+                      color: MekoColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ] else if (notification.rawCode != null) ...[
               const SizedBox(height: 8),
               Text(
                 'Raw code: ${notification.rawCode}',
@@ -212,6 +268,7 @@ class _DtcCard extends StatelessWidget {
 
   Color _severityColor(NotificationSeverity sev) {
     switch (sev) {
+      case NotificationSeverity.critical:
       case NotificationSeverity.high:
         return MekoColors.severityHigh;
       case NotificationSeverity.medium:

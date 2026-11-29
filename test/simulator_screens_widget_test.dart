@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:meko/models/notification.dart';
 import 'package:meko/services/bluetooth_service.dart';
+import 'package:meko/services/fault_code_reporter.dart';
 import 'package:meko/services/obd_service.dart';
 import 'package:meko/services/vehicle_session.dart';
+import 'package:meko/views/diagnostic/fault_detail_page.dart';
 import 'package:meko/views/diagnostic/fault_list_page.dart';
 import 'package:meko/views/home/home_page.dart';
 import 'package:meko/views/onboarding/bluetooth_handshake_page.dart';
@@ -12,14 +15,26 @@ import 'support/mock_obd_transport.dart';
 
 const _fast = ObdTimeouts.uniform(Duration(milliseconds: 40));
 
-VehicleSession simulatorSession(List<MockObdTransport> transports) =>
-    VehicleSession(
-      mode: ObdLinkMode.tcp,
-      timeouts: _fast,
-      errorReporter: (_, _) async {},
-      simulatorTransportFactory: () =>
-          transports.length > 1 ? transports.removeAt(0) : transports.first,
-    );
+VehicleSession simulatorSession(
+  List<MockObdTransport> transports, {
+  List<DtcNotification> analysis = const [],
+}) => VehicleSession(
+  mode: ObdLinkMode.tcp,
+  timeouts: _fast,
+  errorReporter: (_, _) async {},
+  liveInterval: null, // no periodic timers under FakeAsync
+  faultReporter: FaultCodeReporter(
+    vehicleIdResolver: () async => 'vehicle-1',
+    existingCodesLookup: (_, _) async => const {},
+    send: (_) async => true,
+  ),
+  analysisLoader: (codes) async => [
+    for (final row in analysis)
+      if (codes.contains(row.code)) row,
+  ],
+  simulatorTransportFactory: () =>
+      transports.length > 1 ? transports.removeAt(0) : transports.first,
+);
 
 /// Advances fake time until [finder] matches (the progress spinner never
 /// lets `pumpAndSettle` settle while connecting).
@@ -120,8 +135,13 @@ void main() {
   });
 
   group('Fault screens', () {
-    Future<VehicleSession> scannedSession(WidgetTester tester) async {
-      final session = simulatorSession([MockObdTransport(healthyCar())]);
+    Future<VehicleSession> scannedSession(
+      WidgetTester tester, {
+      List<DtcNotification> analysis = const [],
+    }) async {
+      final session = simulatorSession([
+        MockObdTransport(healthyCar()),
+      ], analysis: analysis);
       var done = false;
       session.connect().then((_) => done = true);
       for (var i = 0; i < 300 && !done; i++) {
@@ -148,6 +168,52 @@ void main() {
       expect(find.text('P0300'), findsOneWidget);
     });
 
+    testWidgets('fault list and detail show the AI analysis', (tester) async {
+      final ai = DtcNotification.fromJson({
+        'id': 'n-1',
+        'vehicle_id': 'vehicle-1',
+        'raw_code': 'P0143',
+        'code': 'Oxygen sensor circuit low voltage (bank 1, sensor 3)',
+        'severity': 'CRITICAL',
+        'status': 'PENDING',
+      });
+      final session = await scannedSession(tester, analysis: [ai]);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpWidget(app(FaultListPage(session: session)));
+
+      expect(
+        find.text('Oxygen sensor circuit low voltage (bank 1, sensor 3)'),
+        findsOneWidget,
+      );
+      expect(find.text('Critical'), findsOneWidget);
+      expect(
+        find.text('Raw code: 0196'),
+        findsOneWidget,
+        reason: 'not analysed',
+      );
+
+      final analysed = session.faultNotifications!.first;
+      await tester.pumpWidget(app(FaultDetailPage(notification: analysed)));
+      expect(find.text('P0143'), findsOneWidget);
+      expect(
+        find.text('Oxygen sensor circuit low voltage (bank 1, sensor 3)'),
+        findsOneWidget,
+      );
+      expect(find.text('Status'), findsOneWidget);
+      expect(find.text('Pending'), findsOneWidget);
+    });
+
+    testWidgets('home shows the last engine readings', (tester) async {
+      final session = await scannedSession(tester);
+      await tester.pumpWidget(app(HomePage(session: session)));
+
+      expect(find.text('Last engine data'), findsOneWidget);
+      expect(find.text('1726'), findsOneWidget);
+      expect(find.text('83 °C'), findsOneWidget);
+    });
+
     testWidgets('home shows the scanned fault counts', (tester) async {
       final session = await scannedSession(tester);
       await tester.pumpWidget(app(HomePage(session: session)));
@@ -167,6 +233,7 @@ void main() {
         find.text('4 Error codes found', findRichText: true),
         findsOneWidget,
       );
+      expect(find.textContaining('engine data'), findsNothing);
 
       await tester.pumpWidget(app(FaultListPage(session: session)));
       expect(find.text('P0320'), findsOneWidget);

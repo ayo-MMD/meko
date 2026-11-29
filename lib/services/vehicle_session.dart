@@ -15,6 +15,8 @@ import '../transports/obd_transport.dart';
 import '../transports/tcp_obd_transport.dart';
 import 'bluetooth_service.dart';
 import 'error_log_service.dart';
+import 'fault_code_reporter.dart';
+import 'notification_service.dart';
 import 'obd_service.dart';
 
 /// Which link carries ELM327 traffic, selected by `OBD_TRANSPORT` in `.env`.
@@ -85,16 +87,37 @@ class VehicleConnectResult {
 /// and the real Vgate adapter.
 ///
 /// Screens listen to this [ChangeNotifier] to refresh when a scan completes.
+///
+/// ## Live data stream
+/// After a successful scan the session keeps the link busy: every
+/// [liveInterval] it reads RPM and coolant temperature into
+/// [liveTelemetry], and every [dtcRescanInterval] it re-reads stored and
+/// pending codes. Newly detected codes are sent to the Make.com diagnostic
+/// scenario through [FaultCodeReporter]. Everything shares the ObdService
+/// command queue, so polling never interleaves with other commands. The
+/// stream stops when the link drops, on [disconnect] and on [clear].
+///
+/// Identical errors are logged to `error_logs` at most once a minute, so a
+/// failing poll (e.g. `NO DATA` with the engine off) can't flood the table.
 class VehicleSession extends ChangeNotifier {
   VehicleSession({
     ObdLinkMode? mode,
     ObdTransport Function()? simulatorTransportFactory,
     ObdTimeouts timeouts = const ObdTimeouts(),
     ErrorReporter? errorReporter,
+    FaultCodeReporter? faultReporter,
+    Future<List<DtcNotification>> Function(List<String> codes)? analysisLoader,
+    this.liveInterval = const Duration(seconds: 1),
+    this.dtcRescanInterval = const Duration(seconds: 60),
   }) : mode = mode ?? ObdLinkMode.fromEnvironment(),
        _simulatorTransportFactory = simulatorTransportFactory,
        _timeouts = timeouts,
-       _reporter = errorReporter ?? ErrorLogService.log;
+       _reporter = _throttled(errorReporter ?? ErrorLogService.log),
+       _faultReporter =
+           faultReporter ?? FaultCodeReporter(errorReporter: errorReporter),
+       _analysisLoader =
+           analysisLoader ??
+           NotificationService.openNotificationsForCurrentVehicle;
 
   /// App-wide session used by the onboarding and diagnostic screens.
   static final VehicleSession instance = VehicleSession();
@@ -103,11 +126,39 @@ class VehicleSession extends ChangeNotifier {
   final ObdTransport Function()? _simulatorTransportFactory;
   final ObdTimeouts _timeouts;
   final ErrorReporter _reporter;
+  final FaultCodeReporter _faultReporter;
+
+  /// Loads the AI analysis (`notification` rows) for the given codes.
+  final Future<List<DtcNotification>> Function(List<String> codes)
+  _analysisLoader;
+
+  /// Latest AI analysis per fault code (from the Make.com scenario).
+  final Map<String, DtcNotification> _analysis = {};
+
+  /// Codes sent to Make.com whose analysis hasn't come back yet.
+  final Set<String> _analysing = {};
+
+  /// How often live readings are taken; `null` disables the stream.
+  final Duration? liveInterval;
+
+  /// How often stored/pending codes are re-read while streaming.
+  final Duration dtcRescanInterval;
 
   ObdService? _service;
   ObdDiagnosticReport? _report;
   DateTime? _reportedAt;
   Future<VehicleConnectResult>? _inFlight;
+
+  final ValueNotifier<LiveTelemetry?> _live = ValueNotifier(null);
+  Timer? _liveTimer;
+  bool _polling = false;
+  DateTime? _lastDtcScanAt;
+
+  /// Latest live readings; `null` before the first scan or after [clear].
+  ValueListenable<LiveTelemetry?> get liveTelemetry => _live;
+
+  /// `true` while live readings are being taken.
+  bool get isStreaming => _liveTimer?.isActive ?? false;
 
   bool get isSimulator => mode == ObdLinkMode.tcp;
 
@@ -131,26 +182,43 @@ class VehicleSession extends ChangeNotifier {
   /// The last scan's codes in the shape the fault screens use, or `null`
   /// when no scan has run yet.
   ///
-  /// Severity is provisional until it comes from Supabase: stored
-  /// (confirmed) codes show as high, pending codes as medium.
+  /// Codes the AI has analysed carry its [DtcNotification.description] and
+  /// severity. Until then the severity is provisional: stored (confirmed)
+  /// codes show as high, pending codes as medium.
   List<DtcNotification>? get faultNotifications {
     final report = _report;
     if (report == null) return null;
     return [
       for (final dtc in report.allDtcs)
-        DtcNotification(
-          id: 'obd-${dtc.status.name}-${dtc.code}',
-          vehicleId: '',
-          code: dtc.code,
-          severity: dtc.status == DtcStatus.stored
-              ? NotificationSeverity.high
-              : NotificationSeverity.medium,
-          status: NotificationStatus.active,
-          rawCode: dtc.rawHex,
-          createdAt: _reportedAt,
-        ),
+        if (_analysis[dtc.code] case final ai?)
+          DtcNotification(
+            id: ai.id,
+            vehicleId: ai.vehicleId,
+            code: dtc.code,
+            description: ai.description,
+            severity: ai.severity,
+            status: ai.status ?? NotificationStatus.pending,
+            rawCode: dtc.rawHex,
+            createdAt: ai.createdAt ?? _reportedAt,
+          )
+        else
+          DtcNotification(
+            id: 'obd-${dtc.status.name}-${dtc.code}',
+            vehicleId: '',
+            code: dtc.code,
+            severity: dtc.status == DtcStatus.stored
+                ? NotificationSeverity.high
+                : NotificationSeverity.medium,
+            status: NotificationStatus.pending,
+            rawCode: dtc.rawHex,
+            createdAt: _reportedAt,
+          ),
     ];
   }
+
+  /// Whether [code] has been sent to Make.com and is awaiting its AI
+  /// analysis.
+  bool isAnalysing(String code) => _analysing.contains(code);
 
   /// Opens the link, runs the ELM327 handshake and a full diagnostic scan.
   ///
@@ -169,6 +237,26 @@ class VehicleSession extends ChangeNotifier {
   Future<void> disconnect() async {
     await _closeLink();
     notifyListeners();
+  }
+
+  /// Closes the link and forgets the last scan (e.g. on sign-out, so the
+  /// next customer on this device never sees it).
+  Future<void> clear() async {
+    await _closeLink();
+    _report = null;
+    _reportedAt = null;
+    _live.value = null;
+    _faultReporter.reset();
+    _analysis.clear();
+    _analysing.clear();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _stopLiveStream();
+    _live.dispose();
+    super.dispose();
   }
 
   /// User-facing explanation of a handshake failure.
@@ -227,10 +315,22 @@ class VehicleSession extends ChangeNotifier {
       onStep(VehicleConnectStep.adapterReady);
 
       final report = await service.runFullDiagnostic();
+      final now = DateTime.now();
       _report = report;
-      _reportedAt = DateTime.now();
+      _reportedAt = now;
+      _lastDtcScanAt = now;
+      _live.value = LiveTelemetry(
+        engineRpm: report.engineRpm?.valueOrNull,
+        coolantTemperatureCelsius:
+            report.coolantTemperatureCelsius?.valueOrNull,
+        updatedAt: now,
+      );
       notifyListeners();
       onStep(VehicleConnectStep.scanComplete);
+
+      // Fire-and-forget: the Make.com scenario can take a while per code.
+      unawaited(_analyseFaults(report.allDtcs));
+      _startLiveStream();
       return VehicleConnectResult.success(report);
     } catch (e) {
       reportInBackground(_reporter, 'VehicleSession.connect', e);
@@ -281,7 +381,155 @@ class VehicleSession extends ChangeNotifier {
     return (transport, null);
   }
 
+  // ---------------------------------------------------------------------------
+  // AI fault analysis (Make.com → notification rows)
+  // ---------------------------------------------------------------------------
+
+  /// Shows any existing AI analysis for [dtcs], sends codes without one to
+  /// Make.com, then loads the new analysis once the scenario has replied.
+  Future<void> _analyseFaults(List<DiagnosticTroubleCode> dtcs) async {
+    if (dtcs.isEmpty) return;
+    final codes = [
+      ...{for (final dtc in dtcs) dtc.code},
+    ];
+    try {
+      await _loadAnalysis(codes);
+
+      final missing = codes.where((c) => !_analysis.containsKey(c)).toSet();
+      if (missing.isNotEmpty) {
+        _analysing.addAll(missing);
+        notifyListeners();
+      }
+      final sent = await _faultReporter.reportNew(dtcs);
+      _analysing.removeAll(missing);
+      if (sent.isNotEmpty) await _loadAnalysis(codes);
+      notifyListeners();
+    } catch (e) {
+      _analysing.removeAll(codes);
+      reportInBackground(_reporter, 'VehicleSession.analyseFaults', e);
+    }
+  }
+
+  Future<void> _loadAnalysis(List<String> codes) async {
+    try {
+      final rows = await _analysisLoader(codes);
+      final latest = <String, DtcNotification>{};
+      for (final row in rows) {
+        latest.putIfAbsent(row.code, () => row); // rows are newest first
+      }
+      if (latest.isEmpty) return;
+      _analysis.addAll(latest);
+      notifyListeners();
+    } catch (e) {
+      reportInBackground(_reporter, 'VehicleSession.loadAnalysis', e);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Live data stream
+  // ---------------------------------------------------------------------------
+
+  void _startLiveStream() {
+    final interval = liveInterval;
+    if (interval == null) return;
+    _stopLiveStream();
+    _liveTimer = Timer.periodic(interval, (_) => _poll());
+  }
+
+  void _stopLiveStream() {
+    _liveTimer?.cancel();
+    _liveTimer = null;
+  }
+
+  Future<void> _poll() async {
+    if (_polling) return; // previous poll still in flight (slow link)
+    final service = _service;
+    if (service == null || !service.isReady) {
+      // Link dropped: stop streaming and let the screens show it.
+      _stopLiveStream();
+      notifyListeners();
+      return;
+    }
+
+    _polling = true;
+    try {
+      final rpm = await service.readEngineRpm();
+      final coolant = await service.readCoolantTemperature();
+      if (!identical(service, _service)) return; // reconnected meanwhile
+
+      _live.value = LiveTelemetry(
+        engineRpm: rpm.valueOrNull,
+        coolantTemperatureCelsius: coolant.valueOrNull,
+        updatedAt: DateTime.now(),
+      );
+
+      final lastScan = _lastDtcScanAt;
+      if (lastScan == null ||
+          DateTime.now().difference(lastScan) >= dtcRescanInterval) {
+        await _rescanFaultCodes(service, rpm, coolant);
+      }
+    } catch (e) {
+      reportInBackground(_reporter, 'VehicleSession.poll', e);
+    } finally {
+      _polling = false;
+    }
+  }
+
+  /// Re-reads stored/pending codes, updates [report] when they changed and
+  /// reports new ones to Make.com. A failed read keeps the previous result.
+  Future<void> _rescanFaultCodes(
+    ObdService service,
+    ObdResult<double> rpm,
+    ObdResult<int> coolant,
+  ) async {
+    _lastDtcScanAt = DateTime.now();
+    final stored = await service.readStoredDtcs();
+    final pending = await service.readPendingDtcs();
+    if (!identical(service, _service)) return;
+
+    final previous = _report;
+    final info = service.adapterInfo;
+    if (previous == null && info == null) return;
+
+    final updated = ObdDiagnosticReport(
+      handshake: previous?.handshake ?? ObdSuccess(info!),
+      storedDtcs: stored.isSuccess ? stored : previous?.storedDtcs,
+      pendingDtcs: pending.isSuccess ? pending : previous?.pendingDtcs,
+      engineRpm: rpm,
+      coolantTemperatureCelsius: coolant,
+    );
+
+    Set<DiagnosticTroubleCode> codes(ObdDiagnosticReport? r) => {
+      ...?r?.allDtcs,
+    };
+    if (!setEquals(codes(updated), codes(previous))) {
+      _report = updated;
+      _reportedAt = DateTime.now();
+      notifyListeners();
+      unawaited(_analyseFaults(updated.allDtcs));
+    }
+  }
+
+  /// Drops an error identical to one logged in the last minute.
+  static ErrorReporter _throttled(
+    ErrorReporter inner, {
+    Duration window = const Duration(minutes: 1),
+  }) {
+    final lastLogged = <String, DateTime>{};
+    return (context, error) async {
+      final key = error is ObdError
+          ? '$context|${error.type.name}|${error.command}'
+          : '$context|$error';
+      final now = DateTime.now();
+      final last = lastLogged[key];
+      if (last != null && now.difference(last) < window) return;
+      lastLogged[key] = now;
+      await inner(context, error);
+    };
+  }
+
   Future<void> _closeLink() async {
+    _stopLiveStream();
     final service = _service;
     _service = null;
     try {

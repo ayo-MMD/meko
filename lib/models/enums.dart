@@ -133,12 +133,20 @@ enum Frequency {
 // ---------------------------------------------------------------------------
 
 enum NotificationSeverity {
+  critical,
   high,
   medium,
   low;
 
+  /// Severities shown under the fault list's "High" tab.
+  bool get isHighRisk =>
+      this == NotificationSeverity.critical ||
+      this == NotificationSeverity.high;
+
   static NotificationSeverity fromString(String? value) {
     switch (value?.toUpperCase()) {
+      case 'CRITICAL':
+        return NotificationSeverity.critical;
       case 'HIGH':
         return NotificationSeverity.high;
       case 'MEDIUM':
@@ -154,8 +162,10 @@ enum NotificationSeverity {
 
   String get label {
     switch (this) {
-      case NotificationSeverity.high:
+      case NotificationSeverity.critical:
         return 'Critical';
+      case NotificationSeverity.high:
+        return 'High';
       case NotificationSeverity.medium:
         return 'Medium';
       case NotificationSeverity.low:
@@ -169,17 +179,18 @@ enum NotificationSeverity {
 // ---------------------------------------------------------------------------
 
 enum NotificationStatus {
-  active,
+  /// Open fault, not yet dealt with (DB value `PENDING`).
+  pending,
   resolved;
 
   static NotificationStatus fromString(String? value) {
     switch (value?.toUpperCase()) {
-      case 'ACTIVE':
-        return NotificationStatus.active;
+      case 'PENDING':
+        return NotificationStatus.pending;
       case 'RESOLVED':
         return NotificationStatus.resolved;
       default:
-        return NotificationStatus.active;
+        return NotificationStatus.pending;
     }
   }
 
@@ -187,8 +198,8 @@ enum NotificationStatus {
 
   String get label {
     switch (this) {
-      case NotificationStatus.active:
-        return 'Active';
+      case NotificationStatus.pending:
+        return 'Pending';
       case NotificationStatus.resolved:
         return 'Resolved';
     }

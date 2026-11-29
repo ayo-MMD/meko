@@ -30,6 +30,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meko/models/diagnostic_trouble_code.dart';
 import 'package:meko/models/obd_result.dart';
+import 'package:meko/services/fault_code_reporter.dart';
 import 'package:meko/services/obd_service.dart';
 import 'package:meko/services/vehicle_session.dart';
 import 'package:meko/transports/tcp_obd_transport.dart';
@@ -210,9 +211,20 @@ void main() {
         Future<void> record(String context, Object error) async =>
             logged.add('$context: $error');
 
+        final webhookPayloads = <Map<String, dynamic>>[];
         final session = VehicleSession(
           mode: ObdLinkMode.tcp,
           errorReporter: record,
+          // Capture what would be POSTed to Make.com (no real call here).
+          faultReporter: FaultCodeReporter(
+            vehicleIdResolver: () async => 'test-vehicle-id',
+            existingCodesLookup: (_, _) async => const {},
+            send: (payload) async {
+              webhookPayloads.add(payload);
+              return true;
+            },
+            errorReporter: record,
+          ),
           simulatorTransportFactory: () =>
               TcpObdTransport(host: _host, port: _port, errorReporter: record),
         );
@@ -236,7 +248,34 @@ void main() {
             ..._split(_expectPending),
           });
         }
+        // Live stream: readings refresh every second while connected.
+        final readings = <String>[];
+        void onLive() => readings.add('${session.liveTelemetry.value}');
+        session.liveTelemetry.addListener(onLive);
+        await Future<void>.delayed(const Duration(milliseconds: 3500));
+        session.liveTelemetry.removeListener(onLive);
+        print('Live stream (${readings.length} updates in 3.5 s):');
+        for (final reading in readings) {
+          print('  $reading');
+        }
+        expect(session.isStreaming, isTrue);
+        expect(readings.length, greaterThanOrEqualTo(2));
+
+        if (faults.isNotEmpty) {
+          expect(webhookPayloads, hasLength(1));
+          print('Make.com webhook payload:');
+          print(
+            const JsonEncoder.withIndent('  ').convert(webhookPayloads.single),
+          );
+          expect(webhookPayloads.single['vehicle_id'], 'test-vehicle-id');
+          expect(
+            (webhookPayloads.single['raw_codes'] as List).toSet(),
+            faults.map((f) => f.code).toSet(),
+          );
+        }
+
         await session.disconnect();
+        expect(session.isStreaming, isFalse);
       });
     },
   );

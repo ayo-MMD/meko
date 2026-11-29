@@ -5,5 +5,7 @@ library;
 
 export 'bluetooth_service.dart';
 export 'error_log_service.dart';
+export 'obd_service.dart';
 export 'supabase_service.dart';
+export 'vehicle_session.dart';
 export 'webhook_service.dart';

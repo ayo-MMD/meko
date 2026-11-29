@@ -21,7 +21,12 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  integration_test:
+    sdk: flutter
   flutter_lints: ^5.0.0
+  # Test-only: fake BLE platform for BluetoothService tests. `any` because
+  # flutter_blue_plus pins the exact interface version it needs.
+  flutter_blue_plus_platform_interface: any
 
 flutter:
   uses-material-design: true

@@ -23,6 +23,22 @@ class AppConstants {
   static const Duration blePermissionBufferDelay = Duration(milliseconds: 1000);
 
   // ---------------------------------------------------------------------------
+  // OBD-II Simulator (ELM327-emulator over TCP)
+  // ---------------------------------------------------------------------------
+
+  /// Default `ELM327-emulator` host (iOS Simulator, desktop, `flutter test`).
+  static const String obdSimulatorDefaultHost = '127.0.0.1';
+
+  /// The Android emulator's alias for the host machine's loopback.
+  static const String obdSimulatorAndroidEmulatorHost = '10.0.2.2';
+
+  /// Default port for `python -m elm -n 35000`.
+  static const int obdSimulatorDefaultPort = 35000;
+
+  /// TCP connect timeout for the simulator socket.
+  static const Duration obdSimulatorConnectTimeout = Duration(seconds: 5);
+
+  // ---------------------------------------------------------------------------
   // Supabase Tables (SKILL.md §4)
   // ---------------------------------------------------------------------------
 

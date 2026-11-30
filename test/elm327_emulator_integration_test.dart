@@ -212,6 +212,7 @@ void main() {
             logged.add('$context: $error');
 
         final webhookPayloads = <Map<String, dynamic>>[];
+        final resolvedVins = <String?>[];
         final session = VehicleSession(
           mode: ObdLinkMode.tcp,
           errorReporter: record,
@@ -225,6 +226,13 @@ void main() {
             },
             errorReporter: record,
           ),
+          // Link to a stand-in vehicle record instead of Supabase.
+          vehicleResolver: (vin) async {
+            print('VIN read from the car (0902): $vin');
+            resolvedVins.add(vin);
+            return 'test-vehicle-id';
+          },
+          analysisLoader: (_, _) async => const [],
           simulatorTransportFactory: () =>
               TcpObdTransport(host: _host, port: _port, errorReporter: record),
         );
@@ -233,6 +241,7 @@ void main() {
 
         expect(result.isSuccess, isTrue, reason: result.failureMessage);
         expect(steps, VehicleConnectStep.values);
+        expect(session.vin, 'WP0ZZZ99ZTS390000'); // emulator 'car' scenario
 
         final faults = session.faultNotifications!;
         print(

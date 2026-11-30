@@ -69,14 +69,18 @@ class FaultCodeReporter {
   /// `vehicleId|code` pairs already sent (or found in Supabase).
   final Set<String> _handled = {};
 
-  /// Sends the codes in [dtcs] that haven't been reported yet. Returns the
-  /// codes sent (empty when there was nothing new or the send failed).
+  /// Sends the codes in [dtcs] that haven't been reported yet for
+  /// [vehicleId] (default: the resolver given to the constructor). Returns
+  /// the codes sent (empty when there was nothing new or the send failed).
   /// Never throws.
-  Future<List<String>> reportNew(List<DiagnosticTroubleCode> dtcs) async {
+  Future<List<String>> reportNew(
+    List<DiagnosticTroubleCode> dtcs, {
+    String? vehicleId,
+  }) async {
     try {
       if (dtcs.isEmpty) return const [];
 
-      final vehicleId = await _vehicleIdResolver();
+      vehicleId ??= await _vehicleIdResolver();
       if (vehicleId == null || vehicleId.isEmpty) {
         _report(
           'No vehicle linked to the signed-in customer; '

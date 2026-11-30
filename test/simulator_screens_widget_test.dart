@@ -18,6 +18,7 @@ const _fast = ObdTimeouts.uniform(Duration(milliseconds: 40));
 VehicleSession simulatorSession(
   List<MockObdTransport> transports, {
   List<DtcNotification> analysis = const [],
+  String? vehicleId = 'vehicle-1',
 }) => VehicleSession(
   mode: ObdLinkMode.tcp,
   timeouts: _fast,
@@ -28,10 +29,11 @@ VehicleSession simulatorSession(
     existingCodesLookup: (_, _) async => const {},
     send: (_) async => true,
   ),
-  analysisLoader: (codes) async => [
+  analysisLoader: (_, codes) async => [
     for (final row in analysis)
       if (codes.contains(row.code)) row,
   ],
+  vehicleResolver: (_) async => vehicleId,
   simulatorTransportFactory: () =>
       transports.length > 1 ? transports.removeAt(0) : transports.first,
 );
@@ -138,10 +140,13 @@ void main() {
     Future<VehicleSession> scannedSession(
       WidgetTester tester, {
       List<DtcNotification> analysis = const [],
+      String? vehicleId = 'vehicle-1',
     }) async {
-      final session = simulatorSession([
-        MockObdTransport(healthyCar()),
-      ], analysis: analysis);
+      final session = simulatorSession(
+        [MockObdTransport(healthyCar())],
+        analysis: analysis,
+        vehicleId: vehicleId,
+      );
       var done = false;
       session.connect().then((_) => done = true);
       for (var i = 0; i < 300 && !done; i++) {
@@ -203,6 +208,22 @@ void main() {
       );
       expect(find.text('Status'), findsOneWidget);
       expect(find.text('Pending'), findsOneWidget);
+    });
+
+    testWidgets('fault list explains when codes could not be analysed', (
+      tester,
+    ) async {
+      final session = await scannedSession(tester, vehicleId: null);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await tester.pumpWidget(app(FaultListPage(session: session)));
+
+      expect(
+        find.textContaining("This car isn't linked to your account"),
+        findsOneWidget,
+      );
+      expect(find.text('P0143'), findsOneWidget, reason: 'codes still shown');
     });
 
     testWidgets('home shows the last engine readings', (tester) async {

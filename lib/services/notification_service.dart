@@ -40,13 +40,4 @@ class NotificationService {
         .order('created_at', ascending: false);
     return [for (final row in rows) DtcNotification.fromJson(row)];
   }
-
-  /// [openNotifications] for the signed-in customer's vehicle.
-  static Future<List<DtcNotification>> openNotificationsForCurrentVehicle(
-    List<String> codes,
-  ) async {
-    final vehicleId = await currentVehicleId();
-    if (vehicleId == null) return const [];
-    return openNotifications(vehicleId, codes);
-  }
 }

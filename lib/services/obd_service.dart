@@ -5,6 +5,7 @@ import '../core/dtc_parser.dart';
 import '../core/elm_response.dart';
 import '../core/error_reporter.dart';
 import '../core/obd_pid_decoder.dart';
+import '../core/obd_vin_decoder.dart';
 import '../models/diagnostic_trouble_code.dart';
 import '../models/obd_result.dart';
 import '../models/obd_session.dart';
@@ -22,6 +23,7 @@ abstract final class ElmCommands {
   static const String pendingDtcs = '07';
   static const String engineRpm = '010C';
   static const String coolantTemperature = '0105';
+  static const String vin = '0902';
 
   /// The handshake, in the exact order [ObdService.initialize] sends it.
   static const List<String> handshake = [
@@ -279,6 +281,41 @@ class ObdService {
     minimumDataBytes: 1,
     decode: (d) => ObdPidDecoder.coolantTemperatureCelsiusFrom(d[0]),
   );
+
+  /// `0902`: the Vehicle Identification Number (Mode 09 PID 02).
+  ///
+  /// Not every car reports it (many pre-2005 or non-CAN cars answer
+  /// `NO DATA`); that is returned as a categorised failure like any other.
+  Future<ObdResult<String>> readVin() {
+    const operation = 'readVin';
+    return _guarded(operation, ElmCommands.vin, () async {
+      if (_notReadyError(operation, ElmCommands.vin) case final error?) {
+        return ObdFailure(error);
+      }
+      final result = await _request(
+        operation,
+        ElmCommands.vin,
+        0x09,
+        pid: 0x02,
+      );
+      final messages = result.valueOrNull;
+      if (messages == null) return ObdFailure(result.errorOrNull!);
+
+      final vin = ObdVinDecoder.fromMessages(messages);
+      if (vin == null) {
+        return _fail(
+          operation,
+          ObdError(
+            type: ObdErrorType.unexpectedResponse,
+            command: ElmCommands.vin,
+            rawResponse: messages.map((m) => m.toHex()).join('\n'),
+            detail: 'No valid 17-character VIN in the 49 02 reply',
+          ),
+        );
+      }
+      return ObdSuccess(vin);
+    });
+  }
 
   /// Raw Mode 01 data bytes (after `41 <pid>`) for any [pid].
   Future<ObdResult<List<int>>> readMode01Pid(int pid) => _readPid(

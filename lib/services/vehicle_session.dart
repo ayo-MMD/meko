@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart' show BluetoothDevice;
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import '../core/env_config.dart';
@@ -18,6 +20,7 @@ import 'error_log_service.dart';
 import 'fault_code_reporter.dart';
 import 'notification_service.dart';
 import 'obd_service.dart';
+import 'vehicle_registry.dart';
 
 /// Which link carries ELM327 traffic, selected by `OBD_TRANSPORT` in `.env`.
 enum ObdLinkMode {
@@ -106,9 +109,21 @@ class VehicleSession extends ChangeNotifier {
     ObdTimeouts timeouts = const ObdTimeouts(),
     ErrorReporter? errorReporter,
     FaultCodeReporter? faultReporter,
-    Future<List<DtcNotification>> Function(List<String> codes)? analysisLoader,
+    Future<List<DtcNotification>> Function(
+      String vehicleId,
+      List<String> codes,
+    )?
+    analysisLoader,
+    Future<String?> Function(String? vin)? vehicleResolver,
     this.liveInterval = const Duration(seconds: 1),
     this.dtcRescanInterval = const Duration(seconds: 60),
+    this.reconnectDelays = const [
+      Duration(seconds: 3),
+      Duration(seconds: 10),
+      Duration(seconds: 30),
+      Duration(seconds: 60),
+    ],
+    this.maxReconnectAttempts = 8,
   }) : mode = mode ?? ObdLinkMode.fromEnvironment(),
        _simulatorTransportFactory = simulatorTransportFactory,
        _timeouts = timeouts,
@@ -116,8 +131,9 @@ class VehicleSession extends ChangeNotifier {
        _faultReporter =
            faultReporter ?? FaultCodeReporter(errorReporter: errorReporter),
        _analysisLoader =
-           analysisLoader ??
-           NotificationService.openNotificationsForCurrentVehicle;
+           analysisLoader ?? NotificationService.openNotifications,
+       _vehicleResolver =
+           vehicleResolver ?? ((vin) => VehicleRegistry.resolve(vin: vin));
 
   /// App-wide session used by the onboarding and diagnostic screens.
   static final VehicleSession instance = VehicleSession();
@@ -128,9 +144,26 @@ class VehicleSession extends ChangeNotifier {
   final ErrorReporter _reporter;
   final FaultCodeReporter _faultReporter;
 
-  /// Loads the AI analysis (`notification` rows) for the given codes.
-  final Future<List<DtcNotification>> Function(List<String> codes)
+  /// Loads the AI analysis (`notification` rows) for a vehicle's codes.
+  final Future<List<DtcNotification>> Function(
+    String vehicleId,
+    List<String> codes,
+  )
   _analysisLoader;
+
+  /// Finds or registers the connected car's vehicle record from its VIN.
+  final Future<String?> Function(String? vin) _vehicleResolver;
+
+  /// VIN read from the connected car (`null` if it doesn't report one).
+  String? _vin;
+
+  /// Vehicle record the fault codes are reported against.
+  String? _vehicleId;
+
+  /// Why some codes have no AI analysis, for the fault screens.
+  String? _analysisNotice;
+
+  bool _analysisInFlight = false;
 
   /// Latest AI analysis per fault code (from the Make.com scenario).
   final Map<String, DtcNotification> _analysis = {};
@@ -143,6 +176,26 @@ class VehicleSession extends ChangeNotifier {
 
   /// How often stored/pending codes are re-read while streaming.
   final Duration dtcRescanInterval;
+
+  /// Waits between automatic reconnect attempts after the link drops; the
+  /// last one repeats.
+  final List<Duration> reconnectDelays;
+
+  /// Automatic attempts before giving up ([connectionLost]) until the app is
+  /// resumed or [reconnect] is called.
+  final int maxReconnectAttempts;
+
+  /// Set after a successful connect; cleared by [disconnect] / [clear].
+  bool _autoReconnect = false;
+  bool _reconnecting = false;
+  bool _connectionLost = false;
+  int _reconnectAttempt = 0;
+  Timer? _reconnectTimer;
+  StreamSubscription<ObdConnectionState>? _linkSubscription;
+
+  /// The Vgate last connected to, for reconnecting without a scan (Android
+  /// pauses unfiltered Bluetooth scans while the screen is off).
+  BluetoothDevice? _lastBleDevice;
 
   ObdService? _service;
   ObdDiagnosticReport? _report;
@@ -159,6 +212,13 @@ class VehicleSession extends ChangeNotifier {
 
   /// `true` while live readings are being taken.
   bool get isStreaming => _liveTimer?.isActive ?? false;
+
+  /// The link dropped and Meko is reconnecting by itself.
+  bool get isReconnecting => _reconnecting;
+
+  /// Automatic reconnecting gave up; [reconnect] (or returning to the app)
+  /// tries again.
+  bool get connectionLost => _connectionLost;
 
   bool get isSimulator => mode == ObdLinkMode.tcp;
 
@@ -220,6 +280,16 @@ class VehicleSession extends ChangeNotifier {
   /// analysis.
   bool isAnalysing(String code) => _analysing.contains(code);
 
+  /// VIN reported by the connected car, if any.
+  String? get vin => _vin;
+
+  /// Vehicle record the current fault codes are reported against.
+  String? get vehicleId => _vehicleId;
+
+  /// User-facing reason why some fault codes have no AI analysis yet, or
+  /// `null` when everything is analysed (or nothing needs analysing).
+  String? get analysisNotice => _analysisNotice;
+
   /// Opens the link, runs the ELM327 handshake and a full diagnostic scan.
   ///
   /// Never throws. Calls made while a connect is in progress share its
@@ -233,15 +303,34 @@ class VehicleSession extends ChangeNotifier {
     ).whenComplete(() => _inFlight = null);
   }
 
-  /// Closes the link. The last [report] is kept.
+  /// Closes the link on purpose (no automatic reconnect). The last [report]
+  /// is kept.
   Future<void> disconnect() async {
+    _stopAutoReconnect();
     await _closeLink();
     notifyListeners();
+  }
+
+  /// Reconnects now: after [connectionLost], or to retry by hand.
+  Future<VehicleConnectResult> reconnect() {
+    _reconnectAttempt = 0;
+    _connectionLost = false;
+    _autoReconnect = true;
+    return _reconnectNow();
+  }
+
+  /// Call when the app returns to the foreground: reconnects straight away
+  /// if the link was lost while the app was in the background.
+  void onAppResumed() {
+    if (!_autoReconnect || isConnected || _inFlight != null) return;
+    unawaited(reconnect());
   }
 
   /// Closes the link and forgets the last scan (e.g. on sign-out, so the
   /// next customer on this device never sees it).
   Future<void> clear() async {
+    _stopAutoReconnect();
+    _lastBleDevice = null;
     await _closeLink();
     _report = null;
     _reportedAt = null;
@@ -249,11 +338,15 @@ class VehicleSession extends ChangeNotifier {
     _faultReporter.reset();
     _analysis.clear();
     _analysing.clear();
+    _vin = null;
+    _vehicleId = null;
+    _analysisNotice = null;
     notifyListeners();
   }
 
   @override
   void dispose() {
+    _stopAutoReconnect();
     _stopLiveStream();
     _live.dispose();
     super.dispose();
@@ -315,6 +408,11 @@ class VehicleSession extends ChangeNotifier {
       onStep(VehicleConnectStep.adapterReady);
 
       final report = await service.runFullDiagnostic();
+
+      // Identify the car so its fault codes land on the right vehicle record.
+      _vin = (await service.readVin()).valueOrNull;
+      _vehicleId = null;
+
       final now = DateTime.now();
       _report = report;
       _reportedAt = now;
@@ -325,6 +423,14 @@ class VehicleSession extends ChangeNotifier {
             report.coolantTemperatureCelsius?.valueOrNull,
         updatedAt: now,
       );
+
+      // Connected: from now on a dropped link reconnects by itself.
+      _autoReconnect = true;
+      _reconnecting = false;
+      _connectionLost = false;
+      _reconnectAttempt = 0;
+      _watchLink(service);
+
       notifyListeners();
       onStep(VehicleConnectStep.scanComplete);
 
@@ -342,6 +448,25 @@ class VehicleSession extends ChangeNotifier {
   Future<(ObdTransport?, String?)> _openBleLink(
     ValueChanged<VehicleConnectStep> onStep,
   ) async {
+    // Reconnect straight to the Vgate we know, without scanning.
+    final known = _lastBleDevice;
+    if (known != null) {
+      onStep(VehicleConnectStep.prerequisites);
+      final transport = BleObdTransport(known, errorReporter: _reporter);
+      try {
+        await transport.connect();
+        onStep(VehicleConnectStep.linkOpened);
+        return (transport, null);
+      } catch (e) {
+        reportInBackground(
+          _reporter,
+          'VehicleSession.reconnect',
+          'Direct reconnect to the known Vgate failed; scanning instead: $e',
+        );
+        await transport.dispose();
+      }
+    }
+
     if (!await BluetoothService.requestPermissions()) {
       return (null, 'Bluetooth permissions denied');
     }
@@ -352,6 +477,7 @@ class VehicleSession extends ChangeNotifier {
     }
     final device = BluetoothService.connectedDevice;
     if (device == null) return (null, 'Could not connect to Vgate adapter');
+    _lastBleDevice = device;
     onStep(VehicleConnectStep.linkOpened);
 
     return (BleObdTransport(device, errorReporter: _reporter), null);
@@ -385,34 +511,87 @@ class VehicleSession extends ChangeNotifier {
   // AI fault analysis (Make.com → notification rows)
   // ---------------------------------------------------------------------------
 
-  /// Shows any existing AI analysis for [dtcs], sends codes without one to
-  /// Make.com, then loads the new analysis once the scenario has replied.
+  /// Links the car to a vehicle record, shows any existing AI analysis for
+  /// [dtcs], sends codes without one to Make.com, then loads the new analysis
+  /// once the scenario has replied. Anything left unanalysed is retried on
+  /// the next rescan while connected.
   Future<void> _analyseFaults(List<DiagnosticTroubleCode> dtcs) async {
-    if (dtcs.isEmpty) return;
+    if (_analysisInFlight) return;
+    if (dtcs.isEmpty) {
+      _setNotice(null);
+      return;
+    }
+    _analysisInFlight = true;
     final codes = [
       ...{for (final dtc in dtcs) dtc.code},
     ];
     try {
-      await _loadAnalysis(codes);
+      final vehicleId = await _ensureVehicle();
+      if (vehicleId == null) {
+        _setNotice(
+          "This car isn't linked to your account yet, so its fault codes "
+          "haven't been analysed. Meko will keep trying while connected.",
+        );
+        return;
+      }
+
+      await _loadAnalysis(vehicleId, codes);
 
       final missing = codes.where((c) => !_analysis.containsKey(c)).toSet();
       if (missing.isNotEmpty) {
         _analysing.addAll(missing);
         notifyListeners();
       }
-      final sent = await _faultReporter.reportNew(dtcs);
+      final sent = await _faultReporter.reportNew(dtcs, vehicleId: vehicleId);
       _analysing.removeAll(missing);
-      if (sent.isNotEmpty) await _loadAnalysis(codes);
-      notifyListeners();
+      if (sent.isNotEmpty) await _loadAnalysis(vehicleId, codes);
+
+      final unanalysed = codes.where((c) => !_analysis.containsKey(c)).length;
+      _setNotice(
+        unanalysed == 0
+            ? null
+            : 'Analysis is not available yet for $unanalysed fault '
+                  'code${unanalysed == 1 ? '' : 's'}. Meko will keep trying '
+                  'while connected.',
+      );
     } catch (e) {
       _analysing.removeAll(codes);
       reportInBackground(_reporter, 'VehicleSession.analyseFaults', e);
+    } finally {
+      _analysisInFlight = false;
+      notifyListeners();
     }
   }
 
-  Future<void> _loadAnalysis(List<String> codes) async {
+  /// The vehicle record for the connected car, registering it if needed.
+  Future<String?> _ensureVehicle() async {
+    final known = _vehicleId;
+    if (known != null) return known;
+    final vinNote = _vin == null ? 'no VIN reported' : 'VIN reported';
     try {
-      final rows = await _analysisLoader(codes);
+      _vehicleId = await _vehicleResolver(_vin);
+    } catch (e) {
+      reportInBackground(
+        _reporter,
+        'VehicleSession.resolveVehicle',
+        'Could not register the connected car ($vinNote): $e',
+      );
+      return null;
+    }
+    if (_vehicleId == null) {
+      reportInBackground(
+        _reporter,
+        'VehicleSession.resolveVehicle',
+        'No vehicle record could be linked to the signed-in customer '
+            '($vinNote)',
+      );
+    }
+    return _vehicleId;
+  }
+
+  Future<void> _loadAnalysis(String vehicleId, List<String> codes) async {
+    try {
+      final rows = await _analysisLoader(vehicleId, codes);
       final latest = <String, DtcNotification>{};
       for (final row in rows) {
         latest.putIfAbsent(row.code, () => row); // rows are newest first
@@ -423,6 +602,12 @@ class VehicleSession extends ChangeNotifier {
     } catch (e) {
       reportInBackground(_reporter, 'VehicleSession.loadAnalysis', e);
     }
+  }
+
+  void _setNotice(String? notice) {
+    if (_analysisNotice == notice) return;
+    _analysisNotice = notice;
+    notifyListeners();
   }
 
   // ---------------------------------------------------------------------------
@@ -445,9 +630,8 @@ class VehicleSession extends ChangeNotifier {
     if (_polling) return; // previous poll still in flight (slow link)
     final service = _service;
     if (service == null || !service.isReady) {
-      // Link dropped: stop streaming and let the screens show it.
-      _stopLiveStream();
-      notifyListeners();
+      // Link dropped: stop streaming and reconnect.
+      _onLinkLost();
       return;
     }
 
@@ -507,6 +691,9 @@ class VehicleSession extends ChangeNotifier {
       _reportedAt = DateTime.now();
       notifyListeners();
       unawaited(_analyseFaults(updated.allDtcs));
+    } else if (updated.allDtcs.any((d) => !_analysis.containsKey(d.code))) {
+      // Retry: vehicle link, Make.com call or its results failed earlier.
+      unawaited(_analyseFaults(updated.allDtcs));
     }
   }
 
@@ -528,8 +715,78 @@ class VehicleSession extends ChangeNotifier {
     };
   }
 
+  // ---------------------------------------------------------------------------
+  // Automatic reconnect
+  // ---------------------------------------------------------------------------
+
+  void _watchLink(ObdService service) {
+    unawaited(_linkSubscription?.cancel());
+    _linkSubscription = service.connectionState.listen((state) {
+      if (state == ObdConnectionState.disconnected &&
+          identical(service, _service)) {
+        _onLinkLost();
+      }
+    });
+  }
+
+  /// The link dropped unexpectedly (app backgrounded, Vgate asleep, out of
+  /// range…): stop streaming and start reconnecting.
+  void _onLinkLost() {
+    _stopLiveStream();
+    if (!_autoReconnect || _reconnecting || _inFlight != null) {
+      notifyListeners();
+      return;
+    }
+    _reconnecting = true;
+    _connectionLost = false;
+    _reconnectAttempt = 0;
+    notifyListeners();
+    _scheduleReconnect();
+  }
+
+  void _scheduleReconnect() {
+    _reconnectTimer?.cancel();
+    final delay =
+        reconnectDelays[math.min(
+          _reconnectAttempt,
+          reconnectDelays.length - 1,
+        )];
+    _reconnectTimer = Timer(delay, () => unawaited(_reconnectNow()));
+  }
+
+  Future<VehicleConnectResult> _reconnectNow() async {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _reconnecting = true;
+    notifyListeners();
+    _reconnectAttempt++;
+
+    final result = await connect(); // resets the flags on success
+    if (result.isSuccess || !_autoReconnect) return result;
+
+    if (_reconnectAttempt >= maxReconnectAttempts) {
+      _reconnecting = false;
+      _connectionLost = true;
+      notifyListeners();
+    } else {
+      _scheduleReconnect();
+    }
+    return result;
+  }
+
+  void _stopAutoReconnect() {
+    _autoReconnect = false;
+    _reconnecting = false;
+    _connectionLost = false;
+    _reconnectAttempt = 0;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+  }
+
   Future<void> _closeLink() async {
     _stopLiveStream();
+    await _linkSubscription?.cancel();
+    _linkSubscription = null;
     final service = _service;
     _service = null;
     try {

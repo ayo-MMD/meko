@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 
 import '../../models/enums.dart';
-import '../../models/obd_session.dart';
 import '../../services/vehicle_session.dart';
 import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
@@ -315,10 +314,20 @@ class _LiveDataCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ValueListenableBuilder<LiveTelemetry?>(
-      valueListenable: session.liveTelemetry,
-      builder: (context, live, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([session, session.liveTelemetry]),
+      builder: (context, _) {
+        final live = session.liveTelemetry.value;
         final streaming = session.isStreaming;
+        final reconnecting = session.isReconnecting;
+        final lost = session.connectionLost;
+        final title = streaming
+            ? 'Live engine data'
+            : reconnecting
+            ? 'Reconnecting to your Vgate…'
+            : lost
+            ? 'Connection lost'
+            : 'Last engine data';
         final rpm = live?.engineRpm;
         final coolant = live?.coolantTemperatureCelsius;
         return Container(
@@ -344,13 +353,29 @@ class _LiveDataCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Text(
-                    streaming ? 'Live engine data' : 'Last engine data',
-                    style: MekoTextStyles.bodyMedium.copyWith(
-                      color: MekoColors.textPrimary,
-                      fontWeight: FontWeight.w600,
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: MekoTextStyles.bodyMedium.copyWith(
+                        color: MekoColors.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
+                  if (reconnecting)
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: MekoColors.textSecondary,
+                      ),
+                    )
+                  else if (lost)
+                    TextButton(
+                      onPressed: session.reconnect,
+                      child: const Text('Reconnect'),
+                    ),
                 ],
               ),
               const SizedBox(height: 12),

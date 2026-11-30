@@ -22,6 +22,8 @@ class SessionHarness {
     List<MockObdTransport> transports, {
     Duration? liveInterval,
     Duration dtcRescanInterval = const Duration(seconds: 60),
+    List<Duration> reconnectDelays = const [Duration(milliseconds: 10)],
+    int maxReconnectAttempts = 3,
     this.sendGate,
   }) : _transports = transports {
     session = VehicleSession(
@@ -29,6 +31,8 @@ class SessionHarness {
       timeouts: _fast,
       liveInterval: liveInterval,
       dtcRescanInterval: dtcRescanInterval,
+      reconnectDelays: reconnectDelays,
+      maxReconnectAttempts: maxReconnectAttempts,
       errorReporter: (context, error) async => logs.add('$context: $error'),
       faultReporter: FaultCodeReporter(
         vehicleIdResolver: () async => 'vehicle-1',
@@ -42,12 +46,16 @@ class SessionHarness {
           return sendGate?.future ?? Future.value(true);
         },
       ),
-      analysisLoader: (codes) async {
+      analysisLoader: (vehicleId, codes) async {
         analysisRequests.add(codes);
         return [
           for (final row in analysisRows)
             if (codes.contains(row.code)) row,
         ];
+      },
+      vehicleResolver: (vin) async {
+        resolvedVins.add(vin);
+        return vehicleForVin;
       },
       simulatorTransportFactory: () {
         factoryCalls++;
@@ -69,6 +77,10 @@ class SessionHarness {
 
   /// When set, the webhook call waits for it (Make still processing).
   final Completer<bool>? sendGate;
+
+  /// What the vehicle resolver returns (`null` = can't link the car).
+  String? vehicleForVin = 'vehicle-1';
+  final List<String?> resolvedVins = [];
   int factoryCalls = 0;
 }
 
@@ -113,7 +125,7 @@ void main() {
 
         expect(result.isSuccess, isTrue, reason: result.failureMessage);
         expect(steps, VehicleConnectStep.values);
-        expect(transport.sentCommands, fullSequence);
+        expect(transport.sentCommands, [...fullSequence, '0902']);
         expect(h.session.isConnected, isTrue);
         expect(h.session.linkDescription, 'Mock ELM327');
         expect(h.session.adapterInfo?.adapterVersion, 'ELM327 v1.5');
@@ -369,6 +381,89 @@ void main() {
     );
   });
 
+  group('Vehicle linking', () {
+    test('the car\'s VIN is used to find its vehicle record', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())]);
+      await h.session.connect();
+      await eventually(() => h.webhookPayloads.isNotEmpty);
+
+      expect(h.session.vin, healthyCarVin);
+      expect(h.resolvedVins, [healthyCarVin]);
+      expect(h.session.vehicleId, 'vehicle-1');
+      expect(h.webhookPayloads.single['vehicle_id'], 'vehicle-1');
+      expect(
+        h.session.analysisNotice,
+        isNotNull,
+        reason: 'Make replied but wrote no rows in this fake',
+      );
+    });
+
+    test('cars without VIN support still get linked (VIN null)', () async {
+      final h = SessionHarness([
+        MockObdTransport({...healthyCar(), '0902': 'NO DATA\r\r'}),
+      ]);
+      await h.session.connect();
+      await eventually(() => h.webhookPayloads.isNotEmpty);
+      expect(h.resolvedVins, [null]);
+    });
+
+    test('no vehicle record: nothing sent, notice shown, logged', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())])
+        ..vehicleForVin = null;
+      await h.session.connect();
+      await eventually(() => h.session.analysisNotice != null);
+
+      expect(h.webhookPayloads, isEmpty);
+      expect(
+        h.session.analysisNotice,
+        contains("isn't linked to your account"),
+      );
+      expect(h.logs.single, contains('No vehicle record could be linked'));
+      expect(
+        h.logs.single,
+        isNot(contains(healthyCarVin)),
+        reason: 'VINs stay out of error_logs',
+      );
+    });
+
+    test('a rescan retries once the vehicle can be linked', () async {
+      final h = SessionHarness(
+        [MockObdTransport(healthyCar())],
+        liveInterval: const Duration(milliseconds: 20),
+        dtcRescanInterval: const Duration(milliseconds: 60),
+      )..vehicleForVin = null;
+      addTearDown(h.session.clear);
+      await h.session.connect();
+      await eventually(() => h.session.analysisNotice != null);
+
+      h.vehicleForVin = 'vehicle-1'; // e.g. network back / migration applied
+      await eventually(() => h.webhookPayloads.isNotEmpty);
+      expect(h.webhookPayloads.single['vehicle_id'], 'vehicle-1');
+    });
+
+    test('all codes analysed: no notice', () async {
+      final h = SessionHarness([
+        MockObdTransport({...healthyCar(), '03': '43 01 03 01', '07': '47 00'}),
+      ]);
+      h.analysisRows.add(
+        DtcNotification.fromJson({
+          'id': 'n-1',
+          'vehicle_id': 'vehicle-1',
+          'raw_code': 'P0301',
+          'code': 'Cylinder 1 misfire detected',
+          'severity': 'HIGH',
+          'status': 'PENDING',
+        }),
+      );
+      await h.session.connect();
+      await eventually(
+        () => h.session.faultNotifications!.single.description != null,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(h.session.analysisNotice, isNull);
+    });
+  });
+
   group('Live data stream', () {
     test('streams RPM/coolant and picks up new fault codes', () async {
       final transport = MockObdTransport(healthyCar());
@@ -401,18 +496,24 @@ void main() {
       expect(h.logs, isEmpty);
     });
 
-    test('stops when the link drops', () async {
-      final transport = MockObdTransport(healthyCar());
-      final h = SessionHarness([
-        transport,
-      ], liveInterval: const Duration(milliseconds: 20));
-      addTearDown(h.session.clear);
-      await h.session.connect();
+    test(
+      'stops streaming when the link drops and starts reconnecting',
+      () async {
+        final transport = MockObdTransport(healthyCar());
+        final h = SessionHarness(
+          [transport],
+          liveInterval: const Duration(milliseconds: 20),
+          reconnectDelays: const [Duration(hours: 1)],
+        );
+        addTearDown(h.session.clear);
+        await h.session.connect();
 
-      transport.simulateLinkLoss();
-      await eventually(() => !h.session.isStreaming);
-      expect(h.session.isConnected, isFalse);
-    });
+        transport.simulateLinkLoss();
+        await eventually(() => !h.session.isStreaming);
+        expect(h.session.isConnected, isFalse);
+        expect(h.session.isReconnecting, isTrue);
+      },
+    );
 
     test('a failing reading is logged once, not every poll', () async {
       final h = SessionHarness([
@@ -442,6 +543,105 @@ void main() {
       await h.session.clear();
       expect(h.session.isStreaming, isFalse);
       expect(h.session.liveTelemetry.value, isNull);
+    });
+  });
+
+  group('Automatic reconnect', () {
+    test('reconnects by itself after the link drops', () async {
+      final first = MockObdTransport(healthyCar());
+      final second = MockObdTransport(healthyCar());
+      final h = SessionHarness([
+        first,
+        second,
+      ], liveInterval: const Duration(milliseconds: 20));
+      addTearDown(h.session.clear);
+      await h.session.connect();
+      await eventually(() => h.webhookPayloads.isNotEmpty);
+
+      var sawReconnecting = false;
+      h.session.addListener(() => sawReconnecting |= h.session.isReconnecting);
+      first.simulateLinkLoss();
+
+      await eventually(
+        () =>
+            h.session.isConnected &&
+            !h.session.isReconnecting &&
+            h.factoryCalls == 2,
+      );
+      expect(sawReconnecting, isTrue);
+      expect(h.session.isReconnecting, isFalse);
+      expect(h.session.isStreaming, isTrue);
+      expect(second.sentCommands, [...fullSequence, '0902']);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(h.webhookPayloads, hasLength(1), reason: 'codes not re-sent');
+    });
+
+    test('gives up after the attempt limit; Reconnect tries again', () async {
+      final h = SessionHarness([
+        MockObdTransport(healthyCar()),
+        MockObdTransport({}, connectError: 'Vgate asleep'),
+        MockObdTransport({}, connectError: 'Vgate asleep'),
+        MockObdTransport(healthyCar()),
+      ], maxReconnectAttempts: 2);
+      addTearDown(h.session.clear);
+      await h.session.connect();
+
+      (h.session.obdService!.transport as MockObdTransport).simulateLinkLoss();
+      await eventually(() => h.session.connectionLost);
+      expect(h.session.isReconnecting, isFalse);
+      expect(h.factoryCalls, 3);
+
+      final result = await h.session.reconnect();
+      expect(result.isSuccess, isTrue);
+      expect(h.session.isConnected, isTrue);
+      expect(h.session.connectionLost, isFalse);
+    });
+
+    test('returning to the app reconnects straight away', () async {
+      final first = MockObdTransport(healthyCar());
+      final h = SessionHarness(
+        [first, MockObdTransport(healthyCar())],
+        reconnectDelays: const [Duration(hours: 1)],
+      );
+      addTearDown(h.session.clear);
+      await h.session.connect();
+      first.simulateLinkLoss();
+      await eventually(() => h.session.isReconnecting);
+
+      h.session.onAppResumed();
+      await eventually(() => h.session.isConnected);
+      expect(h.factoryCalls, 2);
+    });
+
+    test('a deliberate disconnect never reconnects', () async {
+      final h = SessionHarness([
+        MockObdTransport(healthyCar()),
+        MockObdTransport(healthyCar()),
+      ]);
+      await h.session.connect();
+      await h.session.disconnect();
+      h.session.onAppResumed();
+
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(h.factoryCalls, 1);
+      expect(h.session.isReconnecting, isFalse);
+      expect(h.session.isConnected, isFalse);
+    });
+
+    test('sign-out (clear) stops reconnecting', () async {
+      final first = MockObdTransport(healthyCar());
+      final h = SessionHarness(
+        [first, MockObdTransport(healthyCar())],
+        reconnectDelays: const [Duration(milliseconds: 40)],
+      );
+      await h.session.connect();
+      first.simulateLinkLoss();
+      await eventually(() => h.session.isReconnecting);
+
+      await h.session.clear();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(h.factoryCalls, 1);
+      expect(h.session.isReconnecting, isFalse);
     });
   });
 

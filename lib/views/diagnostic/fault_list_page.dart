@@ -53,6 +53,43 @@ class FaultListPage extends StatelessWidget {
               ),
             ),
 
+            // --- Why some codes have no AI analysis (if any) ---
+            ListenableBuilder(
+              listenable: session,
+              builder: (context, _) {
+                final notice = session.analysisNotice;
+                if (notice == null) return const SizedBox.shrink();
+                return Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: MekoColors.severityMedium.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.info_outline,
+                        size: 18,
+                        color: MekoColors.textSecondary,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          notice,
+                          style: MekoTextStyles.bodySmall.copyWith(
+                            color: MekoColors.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+
             // --- Notification Lists ---
             Expanded(
               child: TabBarView(
@@ -242,7 +279,7 @@ class _DtcCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 8),
                   Text(
-                    'Analysing with AI…',
+                    'Analysing…',
                     style: MekoTextStyles.bodySmall.copyWith(
                       color: MekoColors.textSecondary,
                     ),

@@ -14,9 +14,6 @@ class EnvConfig {
   /// Legacy name for the public key, accepted when [supabaseAnonKey] is unset.
   static const String supabasePubKey = 'SUPABASE_PUB_KEY';
 
-  // --- Make.com Webhook ---
-  static const String makeWebhookUrl = 'MAKE_WEBHOOK_URL';
-
   // --- OBD-II link selection & simulator (ELM327-emulator) ---
   /// `ble` (default, Vgate iCar Pro) or `tcp` (ELM327-emulator; debug and
   /// profile builds only).

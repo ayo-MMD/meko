@@ -8,5 +8,6 @@ export 'elm_response.dart';
 export 'env_config.dart';
 export 'error_reporter.dart';
 export 'exceptions.dart';
+export 'fuel_economy.dart';
 export 'obd_pid_decoder.dart';
 export 'obd_vin_decoder.dart';

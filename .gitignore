@@ -49,3 +49,6 @@ app.*.map.json
 
 # Coverage
 coverage/
+
+# Supabase CLI state (linked project)
+supabase/.temp/

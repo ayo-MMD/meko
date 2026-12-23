@@ -23,6 +23,8 @@ abstract final class ElmCommands {
   static const String pendingDtcs = '07';
   static const String engineRpm = '010C';
   static const String coolantTemperature = '0105';
+  static const String vehicleSpeed = '010D';
+  static const String massAirFlow = '0110';
   static const String vin = '0902';
 
   /// The handshake, in the exact order [ObdService.initialize] sends it.
@@ -280,6 +282,22 @@ class ObdService {
     ObdPidDecoder.coolantTemperature,
     minimumDataBytes: 1,
     decode: (d) => ObdPidDecoder.coolantTemperatureCelsiusFrom(d[0]),
+  );
+
+  /// `010D`: vehicle speed in km/h, `A`.
+  Future<ObdResult<int>> readVehicleSpeed() => _readPid(
+    'readVehicleSpeed',
+    ObdPidDecoder.vehicleSpeed,
+    minimumDataBytes: 1,
+    decode: (d) => ObdPidDecoder.vehicleSpeedKmhFrom(d[0]),
+  );
+
+  /// `0110`: mass air flow in g/s, `((A * 256) + B) / 100`.
+  Future<ObdResult<double>> readMassAirFlow() => _readPid(
+    'readMassAirFlow',
+    ObdPidDecoder.massAirFlow,
+    minimumDataBytes: 2,
+    decode: (d) => ObdPidDecoder.massAirFlowFrom(d[0], d[1]),
   );
 
   /// `0902`: the Vehicle Identification Number (Mode 09 PID 02).

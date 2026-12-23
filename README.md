@@ -16,8 +16,11 @@ lib/
 ├── services/                        # External integrations
 │   ├── bluetooth_service.dart       # Vgate iCar Pro BLE engine
 │   ├── error_log_service.dart       # Supabase error_logs writer
+│   ├── fault_service.dart           # Fault catalogue lookup (cache first, AI on a miss)
+│   ├── appointment_service.dart     # Mechanic, free slots, bookings, reviews
+│   ├── fuel_log_service.dart        # Trip MPG (fuel_logs)
 │   ├── supabase_service.dart        # Supabase SDK initialiser
-│   └── webhook_service.dart         # Make.com HTTP dispatcher
+│   └── vehicle_session.dart         # OBD link, scans, live data, reconnect
 ├── providers/                       # State management / business logic
 ├── routing/                         # Navigation configuration
 ├── ui/                              # Shared UI components
@@ -42,7 +45,37 @@ assets/
 |---|---|
 | `SUPABASE_URL` | Your Supabase project URL |
 | `SUPABASE_ANON_KEY` | Supabase anonymous/public key |
-| `MAKE_WEBHOOK_URL` | Make.com webhook endpoint URL |
+
+## Fault explanations (Supabase)
+
+Scanned codes are looked up in the `dtc_catalog` table first. Only codes that
+aren't there yet are sent to the `dtc-explain` Edge Function, which asks
+OpenAI once and saves the answer (`source = 'ai_generated'`), so each code
+costs one AI call ever. Add or correct rows by hand in the Table Editor
+(`source` defaults to `seed_reference`).
+
+- Schema: `supabase/migrations/20261221130000_fault_catalog_appointments_fuel.sql`
+- Function: `supabase/functions/dtc-explain` — deploy with
+  `supabase functions deploy dtc-explain --no-verify-jwt`
+- Secret: set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`) under
+  Edge Functions → Secrets in the Supabase dashboard. It never goes in `.env`.
+
+### Estimated cost to fix now
+
+Worked out by the server each time faults load (never stored), in this order:
+
+1. `dtc_catalog.cost_fix_now_min/max` typed in by hand (any source except
+   `ai_generated`);
+2. otherwise the code's `likely_parts` priced from `parts_catalog` plus the
+   driver's mechanic's `mechanic_settings.labour_rate_gbp`:
+   low = Σ `price_low_gbp` + rate × Σ `fitting_hours`, high = Σ `price_high_gbp`
+   + rate × Σ `fitting_hours`;
+3. otherwise the AI's estimate.
+
+`likely_parts` must use `parts_catalog` names (case is ignored); unknown names
+are rejected, a renamed part is renamed in every code that lists it, and a part
+in use can't be deleted. Schema:
+`supabase/migrations/20261223120000_parts_catalog_cost_estimate.sql`.
 
 ## Tech Stack
 
@@ -52,5 +85,5 @@ assets/
 | Backend | `supabase_flutter` | Auth (Magic Link) & DB |
 | Bluetooth | `flutter_blue_plus` ^1.32.0 | BLE communication |
 | Environment | `flutter_dotenv` | .env variable management |
-| Integration | `http` | Webhook dispatches |
+| Links | `url_launcher` | Call / email / website / directions |
 | Permissions | `permission_handler` | Runtime BLE permissions |

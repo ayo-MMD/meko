@@ -1,16 +1,16 @@
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:meko/core/fuel_economy.dart';
 import 'package:meko/models/diagnostic_trouble_code.dart';
 import 'package:meko/models/enums.dart';
-import 'package:meko/models/notification.dart';
 import 'package:meko/models/obd_result.dart';
-import 'package:meko/services/fault_code_reporter.dart';
 import 'package:meko/services/obd_service.dart';
 import 'package:meko/services/vehicle_session.dart';
 import 'package:meko/transports/obd_transport.dart';
 
 import 'support/elm_fixtures.dart';
+import 'support/fake_backends.dart';
 import 'support/mock_obd_transport.dart';
 
 const _fast = ObdTimeouts.uniform(Duration(milliseconds: 40));
@@ -24,7 +24,8 @@ class SessionHarness {
     Duration dtcRescanInterval = const Duration(seconds: 60),
     List<Duration> reconnectDelays = const [Duration(milliseconds: 10)],
     int maxReconnectAttempts = 3,
-    this.sendGate,
+    bool diesel = false,
+    FuelEconomyTracker? tripTracker,
   }) : _transports = transports {
     session = VehicleSession(
       mode: ObdLinkMode.tcp,
@@ -34,29 +35,15 @@ class SessionHarness {
       reconnectDelays: reconnectDelays,
       maxReconnectAttempts: maxReconnectAttempts,
       errorReporter: (context, error) async => logs.add('$context: $error'),
-      faultReporter: FaultCodeReporter(
-        vehicleIdResolver: () async => 'vehicle-1',
-        // Same source as the analysis loader: notification rows in Supabase.
-        existingCodesLookup: (_, codes) async => {
-          for (final row in analysisRows)
-            if (codes.contains(row.code)) row.code,
-        },
-        send: (payload) async {
-          webhookPayloads.add(payload);
-          return sendGate?.future ?? Future.value(true);
-        },
-      ),
-      analysisLoader: (vehicleId, codes) async {
-        analysisRequests.add(codes);
-        return [
-          for (final row in analysisRows)
-            if (codes.contains(row.code)) row,
-        ];
-      },
+      faultBackend: faults,
+      fuelLogs: fuelLogs,
+      isDieselVehicle: (_) => diesel,
+      tripTracker: tripTracker,
       vehicleResolver: (vin) async {
         resolvedVins.add(vin);
         return vehicleForVin;
       },
+      savedVehicleLookup: () async => savedVehicle,
       simulatorTransportFactory: () {
         factoryCalls++;
         return _transports.length > 1
@@ -69,19 +56,23 @@ class SessionHarness {
   final List<MockObdTransport> _transports;
   late final VehicleSession session;
   final List<String> logs = [];
-  final List<Map<String, dynamic>> webhookPayloads = [];
 
-  /// Rows the "Supabase" analysis loader returns (Make.com output).
-  final List<DtcNotification> analysisRows = [];
-  final List<List<String>> analysisRequests = [];
-
-  /// When set, the webhook call waits for it (Make still processing).
-  final Completer<bool>? sendGate;
+  /// `dtc_catalog`, `notification` rows and the AI, in memory.
+  final FakeFaultBackend faults = FakeFaultBackend();
+  final FakeFuelLogBackend fuelLogs = FakeFuelLogBackend();
 
   /// What the vehicle resolver returns (`null` = can't link the car).
   String? vehicleForVin = 'vehicle-1';
   final List<String?> resolvedVins = [];
+
+  /// The customer's vehicle on record before any connection.
+  String? savedVehicle = 'vehicle-1';
   int factoryCalls = 0;
+
+  /// The scan finished saving (and explaining) its codes.
+  bool get synced =>
+      faults.recordCalls.isNotEmpty &&
+      (session.faultNotifications?.every((f) => f.isRecorded) ?? false);
 }
 
 /// Waits (real time) until [condition] holds.
@@ -270,132 +261,235 @@ void main() {
     );
   });
 
-  group('Make.com fault reporting', () {
-    test('a scan with fault codes sends them once', () async {
-      final h = SessionHarness([MockObdTransport(healthyCar())]);
-      await h.session.connect();
-      await eventually(() => h.webhookPayloads.isNotEmpty);
+  group('Faults: catalogue first, AI only for unknown codes', () {
+    const scanned = [...healthyStoredCodes, 'P0300'];
 
-      expect(h.webhookPayloads.single['vehicle_id'], 'vehicle-1');
-      expect(h.webhookPayloads.single['raw_codes'], [
-        ...healthyStoredCodes,
-        'P0300',
+    test(
+      'catalogued codes are saved straight away; the AI is not asked',
+      () async {
+        final h = SessionHarness([MockObdTransport(healthyCar())]);
+        for (final code in scanned) {
+          h.faults.addCatalog(code, severity: 'HIGH');
+        }
+        await h.session.connect();
+        await eventually(() => h.synced);
+
+        expect(h.faults.recordCalls.single, scanned);
+        expect(h.faults.explainCalls, isEmpty);
+        final faults = h.session.faultNotifications!;
+        expect(faults, hasLength(7));
+        expect(
+          faults.every((f) => f.description == 'Title for ${f.code}'),
+          isTrue,
+        );
+        expect(
+          faults.every((f) => f.severity == NotificationSeverity.high),
+          isTrue,
+        );
+        expect(h.session.analysisNotice, isNull);
+      },
+    );
+
+    test('unknown codes go to the AI once, then are saved', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())]);
+      h.faults.addCatalog(
+        'P0143',
+        severity: 'CRITICAL',
+        title: 'O2 sensor low',
+      );
+      await h.session.connect();
+      await eventually(() => h.synced);
+
+      expect(h.faults.explainCalls.single, [
+        'P0196', 'P0234', 'P02CD', 'P0300', 'P0357', 'P0A24', //
       ]);
+      expect(h.faults.recordCalls, hasLength(2), reason: 'before and after');
+      final p0143 = h.session.faultFor('P0143')!;
+      expect(p0143.description, 'O2 sensor low');
+      expect(p0143.severity, NotificationSeverity.critical);
+      expect(h.session.faultFor('P0300')!.description, 'AI title for P0300');
+      expect(h.session.analysisNotice, isNull);
 
       await h.session.connect(); // reconnect, same codes
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(h.webhookPayloads, hasLength(1), reason: 'no duplicates');
+      expect(h.faults.explainCalls, hasLength(1), reason: 'now catalogued');
     });
 
-    test('a clean scan sends nothing', () async {
+    test('codes are "analysing" while the AI works', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())]);
+      h.faults
+        ..addCatalog('P0143')
+        ..explainGate = Completer<void>();
+      await h.session.connect();
+      await eventually(() => h.session.isAnalysing('P0300'));
+
+      expect(h.session.isAnalysing('P0143'), isFalse);
+      final p0300 = h.session.faultFor('P0300')!;
+      expect(p0300.isRecorded, isFalse);
+      expect(p0300.description, isNull);
+      expect(
+        p0300.severity,
+        NotificationSeverity.medium,
+        reason: 'provisional (pending code) until analysed',
+      );
+      expect(h.session.faultFor('P0143')!.isRecorded, isTrue);
+
+      h.faults.explainGate!.complete();
+      await eventually(() => !h.session.isAnalysing('P0300'));
+      await eventually(() => h.synced);
+      expect(h.session.faultFor('P0300')!.description, 'AI title for P0300');
+    });
+
+    test('an AI failure shows a notice and is not retried at once', () async {
+      final h = SessionHarness(
+        [MockObdTransport(healthyCar())],
+        liveInterval: const Duration(milliseconds: 20),
+        dtcRescanInterval: const Duration(milliseconds: 40),
+      );
+      addTearDown(h.session.clear);
+      h.faults.explainFails = true;
+      await h.session.connect();
+      await eventually(() => h.session.analysisNotice != null);
+
+      expect(h.session.analysisNotice, contains('7 fault codes'));
+      expect(h.logs.where((l) => l.contains('explainCodes')), hasLength(1));
+
+      // Rescans keep saving, but don't hammer the AI.
+      final calls = h.faults.recordCalls.length;
+      await eventually(() => h.faults.recordCalls.length > calls + 1);
+      expect(h.faults.explainCalls, hasLength(1));
+    });
+
+    test('codes the AI could not explain stay listed, unsaved', () async {
+      final h = SessionHarness([
+        MockObdTransport({
+          ...healthyCar(),
+          '03': '43 01 03 01',
+          '07': '47 02 03 00 03 02',
+        }),
+      ]);
+      h.faults.explainable = {'P0301', 'P0300'};
+      await h.session.connect();
+      await eventually(() => h.faults.recordCalls.length == 2);
+      await eventually(() => h.session.analysisNotice != null);
+
+      expect(h.session.analysisNotice, contains('1 fault code.'));
+      expect(h.session.faultFor('P0302')!.isRecorded, isFalse);
+      expect(h.session.faultFor('P0301')!.isRecorded, isTrue);
+    });
+
+    test('a clean scan saves nothing and shows no notice', () async {
       final h = SessionHarness([
         MockObdTransport({...healthyCar(), '03': '43 00', '07': '47 00'}),
       ]);
       await h.session.connect();
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(h.webhookPayloads, isEmpty);
+      await eventually(() => h.faults.recordCalls.isNotEmpty);
+
+      expect(h.faults.recordCalls.single, isEmpty);
+      expect(h.faults.explainCalls, isEmpty);
+      expect(h.session.faultNotifications, isEmpty);
+      expect(h.session.analysisNotice, isNull);
     });
   });
 
-  group('AI analysis', () {
-    DtcNotification aiRow(String code, String description, String severity) =>
-        DtcNotification.fromJson({
-          'id': 'n-$code',
-          'vehicle_id': 'vehicle-1',
-          'raw_code': code,
-          'code': description,
-          'severity': severity,
-          'status': 'PENDING',
-          'created_at': '2026-11-29T14:00:00Z',
-        });
+  group('Saved faults (before any scan)', () {
+    test('load on launch with the unread count and fuel economy', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())]);
+      h.faults
+        ..addCatalog('P0420', severity: 'HIGH')
+        ..addSaved('vehicle-1', 'P0420')
+        ..addSaved('vehicle-1', 'P0171', isRead: true);
+      await h.fuelLogs.save('vehicle-1', 31.4, 12);
+
+      expect(h.session.faultNotifications, isNull, reason: 'nothing yet');
+      await h.session.loadSavedData();
+
+      expect(h.session.vehicleId, 'vehicle-1');
+      expect(h.session.faultNotifications!.map((f) => f.code), [
+        'P0420', // HIGH first
+        'P0171',
+      ]);
+      expect(h.session.unreadFaultCount, 1);
+      expect(h.session.latestFuelLog.value?.mpg, 31.4);
+      expect(h.session.report, isNull);
+    });
+
+    test('no vehicle on record: an empty list, not "no scan"', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())])
+        ..savedVehicle = null;
+      await h.session.loadSavedData();
+      expect(h.session.faultNotifications, isEmpty);
+      expect(h.faults.loadCalls, isEmpty);
+    });
+
+    test('opening a fault marks it read, once', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())]);
+      h.faults.addSaved('vehicle-1', 'P0420');
+      await h.session.loadSavedData();
+      final fault = h.session.faultFor('P0420')!;
+
+      await h.session.markFaultsRead([fault]);
+      await h.session.markFaultsRead([fault]);
+
+      expect(h.session.unreadFaultCount, 0);
+      expect(h.session.faultFor('P0420')!.isRead, isTrue);
+      expect(h.faults.markReadCalls, [
+        ['n-P0420'],
+      ]);
+    });
 
     test(
-      'existing analysis is shown; only unanalysed codes are sent',
+      'faults on record stay listed after the car clears the code',
       () async {
         final h = SessionHarness([MockObdTransport(healthyCar())]);
-        h.analysisRows.add(
-          aiRow('P0143', 'O2 sensor circuit low voltage', 'CRITICAL'),
+        for (final code in [...healthyStoredCodes, 'P0300']) {
+          h.faults.addCatalog(code);
+        }
+        h.faults.addSaved(
+          'vehicle-1',
+          'P0420',
+          status: 'BOOKED',
+          appointment: {
+            'id': 'a-1',
+            'scheduled_date': '2026-12-23T10:00:00Z',
+            'status': 'upcoming',
+          },
         );
         await h.session.connect();
-        await eventually(() => h.webhookPayloads.isNotEmpty);
+        await eventually(() => h.synced);
 
-        final p0143 = h.session.faultNotifications!.firstWhere(
-          (f) => f.code == 'P0143',
-        );
-        expect(p0143.description, 'O2 sensor circuit low voltage');
-        expect(p0143.severity, NotificationSeverity.critical);
-        expect(p0143.rawCode, '0143');
-        expect(h.webhookPayloads.single['raw_codes'], isNot(contains('P0143')));
+        final p0420 = h.session.faultFor('P0420')!;
+        expect(p0420.isBooked, isTrue);
+        expect(p0420.canBook, isFalse);
+        expect(h.session.faultNotifications, hasLength(8));
       },
     );
 
-    test(
-      'codes are "analysing" until Make replies, then show the AI result',
-      () async {
-        final gate = Completer<bool>();
-        final h = SessionHarness([
-          MockObdTransport(healthyCar()),
-        ], sendGate: gate);
-        await h.session.connect();
-        await eventually(() => h.webhookPayloads.isNotEmpty);
+    test('sign-out during a slow save never refills the screens', () async {
+      final h = SessionHarness([MockObdTransport(healthyCar())]);
+      h.faults.explainGate = Completer<void>();
+      await h.session.connect();
+      await eventually(() => h.session.isAnalysing('P0300'));
 
-        expect(h.session.isAnalysing('P0420'), isFalse);
-        expect(h.session.isAnalysing('P0300'), isTrue);
-        expect(h.session.faultNotifications!.last.description, isNull);
-        expect(
-          h.session.faultNotifications!.last.severity,
-          NotificationSeverity.medium,
-          reason: 'provisional until analysed',
-        );
+      await h.session.clear();
+      h.faults.explainGate!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
 
-        // Make processes the codes and writes notification rows.
-        h.analysisRows.add(
-          aiRow('P0300', 'Random/multiple cylinder misfire', 'HIGH'),
-        );
-        gate.complete(true);
-        await eventually(() => !h.session.isAnalysing('P0300'));
-
-        final p0300 = h.session.faultNotifications!.last;
-        expect(p0300.code, 'P0300');
-        expect(p0300.description, 'Random/multiple cylinder misfire');
-        expect(p0300.severity, NotificationSeverity.high);
-        expect(h.analysisRequests, hasLength(2), reason: 'before and after');
-      },
-    );
-
-    test(
-      'a failed send stops "analysing" and keeps the provisional view',
-      () async {
-        final gate = Completer<bool>();
-        final h = SessionHarness([
-          MockObdTransport(healthyCar()),
-        ], sendGate: gate);
-        await h.session.connect();
-        await eventually(() => h.session.isAnalysing('P0300'));
-
-        gate.complete(false);
-        await eventually(() => !h.session.isAnalysing('P0300'));
-        expect(h.session.faultNotifications!.last.description, isNull);
-        expect(h.analysisRequests, hasLength(1));
-      },
-    );
+      expect(h.session.faultNotifications, isNull);
+      expect(h.session.vehicleId, isNull);
+    });
   });
 
   group('Vehicle linking', () {
     test('the car\'s VIN is used to find its vehicle record', () async {
       final h = SessionHarness([MockObdTransport(healthyCar())]);
       await h.session.connect();
-      await eventually(() => h.webhookPayloads.isNotEmpty);
+      await eventually(() => h.faults.recordCalls.isNotEmpty);
 
       expect(h.session.vin, healthyCarVin);
       expect(h.resolvedVins, [healthyCarVin]);
       expect(h.session.vehicleId, 'vehicle-1');
-      expect(h.webhookPayloads.single['vehicle_id'], 'vehicle-1');
-      expect(
-        h.session.analysisNotice,
-        isNotNull,
-        reason: 'Make replied but wrote no rows in this fake',
-      );
+      expect(h.faults.saved.keys, ['vehicle-1']);
     });
 
     test('cars without VIN support still get linked (VIN null)', () async {
@@ -403,17 +497,17 @@ void main() {
         MockObdTransport({...healthyCar(), '0902': 'NO DATA\r\r'}),
       ]);
       await h.session.connect();
-      await eventually(() => h.webhookPayloads.isNotEmpty);
+      await eventually(() => h.faults.recordCalls.isNotEmpty);
       expect(h.resolvedVins, [null]);
     });
 
-    test('no vehicle record: nothing sent, notice shown, logged', () async {
+    test('no vehicle record: nothing saved, notice shown, logged', () async {
       final h = SessionHarness([MockObdTransport(healthyCar())])
         ..vehicleForVin = null;
       await h.session.connect();
       await eventually(() => h.session.analysisNotice != null);
 
-      expect(h.webhookPayloads, isEmpty);
+      expect(h.faults.recordCalls, isEmpty);
       expect(
         h.session.analysisNotice,
         contains("isn't linked to your account"),
@@ -437,29 +531,8 @@ void main() {
       await eventually(() => h.session.analysisNotice != null);
 
       h.vehicleForVin = 'vehicle-1'; // e.g. network back / migration applied
-      await eventually(() => h.webhookPayloads.isNotEmpty);
-      expect(h.webhookPayloads.single['vehicle_id'], 'vehicle-1');
-    });
-
-    test('all codes analysed: no notice', () async {
-      final h = SessionHarness([
-        MockObdTransport({...healthyCar(), '03': '43 01 03 01', '07': '47 00'}),
-      ]);
-      h.analysisRows.add(
-        DtcNotification.fromJson({
-          'id': 'n-1',
-          'vehicle_id': 'vehicle-1',
-          'raw_code': 'P0301',
-          'code': 'Cylinder 1 misfire detected',
-          'severity': 'HIGH',
-          'status': 'PENDING',
-        }),
-      );
-      await h.session.connect();
-      await eventually(
-        () => h.session.faultNotifications!.single.description != null,
-      );
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await eventually(() => h.synced);
+      expect(h.faults.saved['vehicle-1'], hasLength(7));
       expect(h.session.analysisNotice, isNull);
     });
   });
@@ -475,7 +548,7 @@ void main() {
       addTearDown(h.session.clear);
       await h.session.connect();
       expect(h.session.isStreaming, isTrue);
-      await eventually(() => h.webhookPayloads.length == 1);
+      await eventually(() => h.synced);
 
       // The engine revs up and a new pending code appears.
       transport
@@ -484,9 +557,9 @@ void main() {
       await eventually(
         () => h.session.liveTelemetry.value?.engineRpm == 3000.0,
       );
-      await eventually(() => h.webhookPayloads.length == 2);
+      await eventually(() => h.session.faultFor('P0301')?.isRecorded ?? false);
 
-      expect(h.webhookPayloads.last['raw_codes'], ['P0301']);
+      expect(h.faults.explainCalls.last, ['P0301']);
       expect(h.session.report!.pendingDtcs!.valueOrNull!.map((d) => d.code), [
         'P0300',
         'P0301',
@@ -556,7 +629,7 @@ void main() {
       ], liveInterval: const Duration(milliseconds: 20));
       addTearDown(h.session.clear);
       await h.session.connect();
-      await eventually(() => h.webhookPayloads.isNotEmpty);
+      await eventually(() => h.synced);
 
       var sawReconnecting = false;
       h.session.addListener(() => sawReconnecting |= h.session.isReconnecting);
@@ -573,7 +646,9 @@ void main() {
       expect(h.session.isStreaming, isTrue);
       expect(second.sentCommands, [...fullSequence, '0902']);
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(h.webhookPayloads, hasLength(1), reason: 'codes not re-sent');
+      expect(h.faults.explainCalls, hasLength(1), reason: 'not re-explained');
+      expect(h.session.vehicleId, 'vehicle-1');
+      expect(h.resolvedVins, hasLength(1), reason: 'same car, same record');
     });
 
     test('gives up after the attempt limit; Reconnect tries again', () async {
@@ -642,6 +717,63 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(h.factoryCalls, 1);
       expect(h.session.isReconnecting, isFalse);
+    });
+  });
+
+  group('Trip fuel economy', () {
+    test('tracked while driving and saved when the link drops', () async {
+      final transport = MockObdTransport({
+        ...healthyCar(),
+        '010D': '41 0D 64 \r\r', // 100 km/h
+        '0110': '41 10 07 21 \r\r', // 18.25 g/s ≈ 6 L/h
+      });
+      final h = SessionHarness(
+        [transport],
+        liveInterval: const Duration(milliseconds: 20),
+        reconnectDelays: const [Duration(hours: 1)],
+        tripTracker: FuelEconomyTracker(minimumMiles: 0),
+      );
+      addTearDown(h.session.clear);
+      await h.session.connect();
+      await eventually(() => h.session.liveTelemetry.value?.tripMpg != null);
+
+      expect(h.session.liveTelemetry.value!.speedKmh, 100);
+      expect(h.session.liveTelemetry.value!.tripMpg, closeTo(47.1, 0.2));
+
+      transport.simulateLinkLoss();
+      await eventually(() => h.fuelLogs.logs.isNotEmpty);
+      final log = h.fuelLogs.logs.single;
+      expect(log.vehicleId, 'vehicle-1');
+      expect(log.mpg, closeTo(47.1, 0.2));
+      expect(h.session.latestFuelLog.value, same(log));
+    });
+
+    test('a parked car logs no trip', () async {
+      final transport = MockObdTransport(healthyCar());
+      final h = SessionHarness([
+        transport,
+      ], liveInterval: const Duration(milliseconds: 20));
+      await h.session.connect();
+      await eventually(() => transport.sentCommands.contains('0110'));
+      await h.session.disconnect();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(h.fuelLogs.logs, isEmpty);
+    });
+
+    test('diesel cars are not polled for air flow', () async {
+      final transport = MockObdTransport(healthyCar());
+      final h = SessionHarness(
+        [transport],
+        liveInterval: const Duration(milliseconds: 20),
+        diesel: true,
+      );
+      addTearDown(h.session.clear);
+      await h.session.connect();
+      await eventually(
+        () => transport.sentCommands.where((c) => c == '010C').length > 2,
+      );
+      expect(transport.sentCommands, isNot(contains('0110')));
+      expect(h.session.liveTelemetry.value?.speedKmh, isNull);
     });
   });
 

@@ -21,7 +21,7 @@ The codebase must adhere strictly to these core packages:
 | **Backend** | Supabase | Current SDK | Authentication (Magic Link) & database operations |
 | **Bluetooth** | `flutter_blue_plus` | `^1.32.0` | Exclusive BLE communication engine |
 | **Environment** | `flutter_dotenv` | Latest | Secure management of `.env` variables |
-| **Integration** | `http` | Latest | External webhook dispatches (e.g., Make.com) |
+| **AI** | Supabase Edge Function `dtc-explain` | — | OpenAI explanations for fault codes missing from `dtc_catalog` (key stored in Supabase secrets only) |
 
 ---
 
@@ -32,7 +32,6 @@ The project root must contain a `.env` file. Generate a template with dummy vari
 ```env
 SUPABASE_URL=https://your-supabase-project-id.supabase.co
 SUPABASE_ANON_KEY=your_supabase_anon_key_here
-MAKE_WEBHOOK_URL=https://hook.us1.make.com/your_webhook_id_here
 ```
 
 ---

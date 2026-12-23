@@ -18,6 +18,9 @@ Map<String, Object> healthyCar() => {
   '07': '47 01 03 00 \r\r',
   '010C': '41 0C 1A F8 \r\r',
   '0105': '41 05 7B \r\r',
+  // Parked: 0 km/h, idle air flow 5.00 g/s (live fuel-economy polling).
+  '010D': '41 0D 00 \r\r',
+  '0110': '41 10 01 F4 \r\r',
   '0902':
       '014\r'
       '0: 49 02 01 57 50 30 \r'

@@ -1,48 +1,51 @@
 import 'package:flutter/material.dart';
 
+import '../../models/booking.dart';
 import '../../models/enums.dart';
+import '../../models/repair_partner.dart';
+import '../../services/appointment_service.dart';
+import '../../services/supabase_service.dart';
 import '../../services/vehicle_session.dart';
 import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
+import '../../utils/formatters.dart';
+import '../bookings/repair_partner_page.dart';
+import 'fuel_history_page.dart';
 
 /// Home Page dashboard — shows fault summary, fuel efficiency, and garage info.
 ///
 /// This is the primary landing page after onboarding, sitting inside
 /// the MainShell bottom navigation wrapper.
 ///
-/// Fault counts come from the latest [VehicleSession] scan; until a scan has
-/// run they fall back to demo values.
+/// Fault counts are the car's open faults ([VehicleSession.faultNotifications]),
+/// the fuel card its latest trip and the garage card the driver's mechanic.
 class HomePage extends StatelessWidget {
-  const HomePage({super.key, this.session});
+  const HomePage({super.key, this.session, this.appointments});
 
   /// Defaults to [VehicleSession.instance]; injectable for tests.
   final VehicleSession? session;
+
+  /// Loads the repair partner; defaults to Supabase.
+  final AppointmentBackend? appointments;
 
   @override
   Widget build(BuildContext context) {
     final session = this.session ?? VehicleSession.instance;
     return ListenableBuilder(
       listenable: session,
-      builder: (context, _) => _buildDashboard(session),
+      builder: (context, _) => _buildDashboard(context, session),
     );
   }
 
-  Widget _buildDashboard(VehicleSession session) {
+  Widget _buildDashboard(BuildContext context, VehicleSession session) {
     final faults = session.faultNotifications;
-    int count(NotificationSeverity severity) =>
-        faults!.where((f) => f.severity == severity).length;
+    String count(bool Function(NotificationSeverity) test) => faults == null
+        ? '–'
+        : '${faults.where((f) => test(f.severity)).length}';
 
-    // TODO: Replace demo fallbacks with real data from Supabase
-    final totalFaults = faults?.length ?? 4;
-    final highRiskFaults = faults == null
-        ? 2
-        : faults.where((f) => f.severity.isHighRisk).length;
-    final midRiskFaults = faults == null
-        ? 2
-        : count(NotificationSeverity.medium);
-    const averageMpg = '30';
-    const garageName = 'Ratcliff Autos';
-    const garageAddress = '8-10 Sydenam close,\nSE27 5ZU';
+    final totalFaults = faults == null ? '–' : '${faults.length}';
+    final highRiskFaults = count((s) => s.isHighRisk);
+    final midRiskFaults = count((s) => s == NotificationSeverity.medium);
 
     return Scaffold(
       backgroundColor: MekoColors.background,
@@ -72,7 +75,9 @@ class HomePage extends StatelessWidget {
                       ),
                     ),
                     TextSpan(
-                      text: 'Error codes found',
+                      text: faults?.length == 1
+                          ? 'Error code found'
+                          : 'Error codes found',
                       style: MekoTextStyles.bodyLarge.copyWith(
                         color: MekoColors.textPrimary,
                       ),
@@ -88,7 +93,7 @@ class HomePage extends StatelessWidget {
                 children: [
                   Expanded(
                     child: _StatCard(
-                      value: '$highRiskFaults',
+                      value: highRiskFaults,
                       label: 'High-risk\nFaults',
                       borderColor: MekoColors.severityHigh,
                     ),
@@ -96,7 +101,7 @@ class HomePage extends StatelessWidget {
                   const SizedBox(width: 16),
                   Expanded(
                     child: _StatCard(
-                      value: '$midRiskFaults',
+                      value: midRiskFaults,
                       label: 'Mid-risk\nFaults',
                       borderColor: MekoColors.severityMedium,
                     ),
@@ -127,135 +132,22 @@ class HomePage extends StatelessWidget {
               const SizedBox(height: 12),
 
               // Fuel card
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: MekoColors.border),
-                ),
-                child: Row(
-                  children: [
-                    // Fuel icon
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: MekoColors.primary.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(
-                        Icons.local_gas_station,
-                        color: MekoColors.textPrimary,
-                        size: 24,
-                      ),
+              ValueListenableBuilder<FuelLog?>(
+                valueListenable: session.latestFuelLog,
+                builder: (context, log, _) => _FuelCard(
+                  log: log,
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => FuelHistoryPage(session: session),
                     ),
-                    const SizedBox(width: 14),
-                    // Text
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Tue, May 5 2025',
-                            style: MekoTextStyles.bodyMedium.copyWith(
-                              color: MekoColors.textPrimary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Row(
-                            children: [
-                              Text(
-                                'Average of ',
-                                style: MekoTextStyles.bodySmall.copyWith(
-                                  color: MekoColors.textSecondary,
-                                ),
-                              ),
-                            ],
-                          ),
-                          Text(
-                            '$averageMpg MPG',
-                            style: MekoTextStyles.statLarge.copyWith(
-                              color: MekoColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    // History chevron
-                    Column(
-                      children: [
-                        Text(
-                          'History',
-                          style: MekoTextStyles.bodySmall.copyWith(
-                            color: MekoColors.textSecondary,
-                          ),
-                        ),
-                        const Icon(
-                          Icons.chevron_right,
-                          color: MekoColors.textSecondary,
-                        ),
-                      ],
-                    ),
-                  ],
+                  ),
                 ),
               ),
 
               const SizedBox(height: 16),
 
               // --- Garage Card ---
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: MekoColors.border),
-                ),
-                child: Row(
-                  children: [
-                    // Garage icon
-                    Container(
-                      width: 44,
-                      height: 44,
-                      decoration: BoxDecoration(
-                        color: MekoColors.primary.withValues(alpha: 0.08),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(
-                        Icons.store_outlined,
-                        color: MekoColors.textPrimary,
-                        size: 24,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            garageName,
-                            style: MekoTextStyles.bodyMedium.copyWith(
-                              color: MekoColors.textPrimary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            garageAddress,
-                            style: MekoTextStyles.bodySmall.copyWith(
-                              color: MekoColors.textSecondary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const Icon(
-                      Icons.chevron_right,
-                      color: MekoColors.textSecondary,
-                    ),
-                  ],
-                ),
-              ),
+              _GarageCard(backend: appointments),
             ],
           ),
         ),
@@ -330,6 +222,8 @@ class _LiveDataCard extends StatelessWidget {
             : 'Last engine data';
         final rpm = live?.engineRpm;
         final coolant = live?.coolantTemperatureCelsius;
+        final speed = live?.speedKmh;
+        final tripMpg = live?.tripMpg;
         return Container(
           width: double.infinity,
           padding: const EdgeInsets.all(16),
@@ -395,6 +289,29 @@ class _LiveDataCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (speed != null || tripMpg != null) ...[
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _LiveValue(
+                        label: 'Speed',
+                        value: speed == null
+                            ? '—'
+                            : '${(speed / 1.609344).round()} mph',
+                      ),
+                    ),
+                    Expanded(
+                      child: _LiveValue(
+                        label: 'This trip',
+                        value: tripMpg == null
+                            ? '—'
+                            : '${tripMpg.toStringAsFixed(1)} MPG',
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         );
@@ -427,6 +344,216 @@ class _LiveValue extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Latest trip fuel economy, or how to get one.
+class _FuelCard extends StatelessWidget {
+  const _FuelCard({required this.log, required this.onTap});
+
+  final FuelLog? log;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final log = this.log;
+    return _HomeCard(
+      icon: Icons.local_gas_station,
+      onTap: onTap,
+      trailingLabel: 'History',
+      child: log == null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'No trips recorded yet',
+                  style: MekoTextStyles.bodyMedium.copyWith(
+                    color: MekoColors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Drive with your Vgate connected to track your MPG.',
+                  style: MekoTextStyles.bodySmall.copyWith(
+                    color: MekoColors.textSecondary,
+                  ),
+                ),
+              ],
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  MekoFormat.date(log.recordedAt),
+                  style: MekoTextStyles.bodyMedium.copyWith(
+                    color: MekoColors.textPrimary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  'Average of ',
+                  style: MekoTextStyles.bodySmall.copyWith(
+                    color: MekoColors.textSecondary,
+                  ),
+                ),
+                Text(
+                  '${log.mpg.toStringAsFixed(log.mpg >= 100 ? 0 : 1)} MPG',
+                  style: MekoTextStyles.statLarge.copyWith(
+                    color: MekoColors.textPrimary,
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+}
+
+/// The driver's mechanic; opens the Repair Partner page.
+class _GarageCard extends StatefulWidget {
+  const _GarageCard({this.backend});
+
+  final AppointmentBackend? backend;
+
+  @override
+  State<_GarageCard> createState() => _GarageCardState();
+}
+
+class _GarageCardState extends State<_GarageCard> {
+  RepairPartner? _partner;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    AppointmentEvents.revision.addListener(_load);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    AppointmentEvents.revision.removeListener(_load);
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    final backend =
+        widget.backend ??
+        (SupabaseService.isReady ? const SupabaseAppointmentBackend() : null);
+    if (backend == null) {
+      setState(() => _loaded = true);
+      return;
+    }
+    try {
+      final partner = await backend.repairPartner();
+      if (mounted) {
+        setState(() {
+          _partner = partner;
+          _loaded = true;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loaded = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final partner = _partner;
+    return _HomeCard(
+      icon: Icons.store_outlined,
+      onTap: () => Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) =>
+              RepairPartnerPage(backend: widget.backend, partner: partner),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            partner?.brandName ?? 'Your repair partner',
+            style: MekoTextStyles.bodyMedium.copyWith(
+              color: MekoColors.textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            partner?.address ??
+                (_loaded ? 'Contact details and bookings' : 'Loading…'),
+            style: MekoTextStyles.bodySmall.copyWith(
+              color: MekoColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Bordered tappable card with a leading icon and a chevron.
+class _HomeCard extends StatelessWidget {
+  const _HomeCard({
+    required this.icon,
+    required this.child,
+    required this.onTap,
+    this.trailingLabel,
+  });
+
+  final IconData icon;
+  final Widget child;
+  final VoidCallback onTap;
+  final String? trailingLabel;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: MekoColors.border),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: MekoColors.primary.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: MekoColors.textPrimary, size: 24),
+              ),
+              const SizedBox(width: 14),
+              Expanded(child: child),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (trailingLabel != null)
+                    Text(
+                      trailingLabel!,
+                      style: MekoTextStyles.bodySmall.copyWith(
+                        color: MekoColors.textSecondary,
+                      ),
+                    ),
+                  const Icon(
+                    Icons.chevron_right,
+                    color: MekoColors.textSecondary,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

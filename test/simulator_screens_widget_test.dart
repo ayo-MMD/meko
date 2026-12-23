@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meko/models/notification.dart';
 import 'package:meko/services/bluetooth_service.dart';
-import 'package:meko/services/fault_code_reporter.dart';
 import 'package:meko/services/obd_service.dart';
 import 'package:meko/services/vehicle_session.dart';
 import 'package:meko/views/diagnostic/fault_detail_page.dart';
@@ -11,29 +10,25 @@ import 'package:meko/views/home/home_page.dart';
 import 'package:meko/views/onboarding/bluetooth_handshake_page.dart';
 
 import 'support/elm_fixtures.dart';
+import 'support/fake_backends.dart';
 import 'support/mock_obd_transport.dart';
 
 const _fast = ObdTimeouts.uniform(Duration(milliseconds: 40));
 
 VehicleSession simulatorSession(
   List<MockObdTransport> transports, {
-  List<DtcNotification> analysis = const [],
+  FakeFaultBackend? faults,
   String? vehicleId = 'vehicle-1',
 }) => VehicleSession(
   mode: ObdLinkMode.tcp,
   timeouts: _fast,
   errorReporter: (_, _) async {},
   liveInterval: null, // no periodic timers under FakeAsync
-  faultReporter: FaultCodeReporter(
-    vehicleIdResolver: () async => 'vehicle-1',
-    existingCodesLookup: (_, _) async => const {},
-    send: (_) async => true,
-  ),
-  analysisLoader: (_, codes) async => [
-    for (final row in analysis)
-      if (codes.contains(row.code)) row,
-  ],
+  faultBackend: faults ?? (FakeFaultBackend()..explainable = const {}),
+  fuelLogs: FakeFuelLogBackend(),
+  isDieselVehicle: (_) => false,
   vehicleResolver: (_) async => vehicleId,
+  savedVehicleLookup: () async => vehicleId,
   simulatorTransportFactory: () =>
       transports.length > 1 ? transports.removeAt(0) : transports.first,
 );
@@ -139,12 +134,12 @@ void main() {
   group('Fault screens', () {
     Future<VehicleSession> scannedSession(
       WidgetTester tester, {
-      List<DtcNotification> analysis = const [],
+      FakeFaultBackend? faults,
       String? vehicleId = 'vehicle-1',
     }) async {
       final session = simulatorSession(
         [MockObdTransport(healthyCar())],
-        analysis: analysis,
+        faults: faults,
         vehicleId: vehicleId,
       );
       var done = false;
@@ -153,6 +148,9 @@ void main() {
         await tester.pump(const Duration(milliseconds: 20));
       }
       expect(done, isTrue);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 20)); // saving codes
+      }
       return session;
     }
 
@@ -162,61 +160,144 @@ void main() {
       final session = await scannedSession(tester);
       await tester.pumpWidget(app(FaultListPage(session: session)));
 
+      expect(find.text('High (6)'), findsOneWidget);
       expect(find.text('P0143'), findsOneWidget);
-      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.drag(find.byType(ListView).first, const Offset(0, -900));
       await tester.pumpAndSettle();
       expect(find.text('P0A24'), findsOneWidget, reason: 'last stored code');
-      expect(find.text('P0320'), findsNothing, reason: 'demo data replaced');
 
-      await tester.tap(find.text('Medium'));
+      await tester.tap(find.text('Medium (1)'));
       await tester.pumpAndSettle();
       expect(find.text('P0300'), findsOneWidget);
     });
 
-    testWidgets('fault list and detail show the AI analysis', (tester) async {
-      final ai = DtcNotification.fromJson({
-        'id': 'n-1',
-        'vehicle_id': 'vehicle-1',
-        'raw_code': 'P0143',
-        'code': 'Oxygen sensor circuit low voltage (bank 1, sensor 3)',
-        'severity': 'CRITICAL',
-        'status': 'PENDING',
-      });
-      final session = await scannedSession(tester, analysis: [ai]);
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 20));
-      }
+    testWidgets('list and detail show the catalogue explanation', (
+      tester,
+    ) async {
+      final faults = FakeFaultBackend()..explainable = const {};
+      faults.catalog['P0143'] = catalogRow(
+        'P0143',
+        title: 'Oxygen sensor circuit low voltage',
+        severity: 'CRITICAL',
+      );
+      final session = await scannedSession(tester, faults: faults);
       await tester.pumpWidget(app(FaultListPage(session: session)));
 
-      expect(
-        find.text('Oxygen sensor circuit low voltage (bank 1, sensor 3)'),
-        findsOneWidget,
-      );
+      expect(find.text('Oxygen sensor circuit low voltage'), findsOneWidget);
       expect(find.text('Critical'), findsOneWidget);
+      expect(find.text('Unbooked'), findsOneWidget, reason: 'saved fault');
+      expect(find.byKey(const ValueKey('unread-dot')), findsOneWidget);
       expect(
-        find.text('Raw code: 0196'),
-        findsOneWidget,
-        reason: 'not analysed',
+        find.text('Explanation not available yet'),
+        findsWidgets,
+        reason: 'the AI could not explain the other codes',
       );
 
-      final analysed = session.faultNotifications!.first;
-      await tester.pumpWidget(app(FaultDetailPage(notification: analysed)));
-      expect(find.text('P0143'), findsOneWidget);
-      expect(
-        find.text('Oxygen sensor circuit low voltage (bank 1, sensor 3)'),
-        findsOneWidget,
+      final analysed = session.faultFor('P0143')!;
+      await tester.pumpWidget(
+        app(
+          FaultDetailPage(
+            notification: analysed,
+            session: session,
+            repairStats: (_) async => null,
+          ),
+        ),
       );
-      expect(find.text('Status'), findsOneWidget);
-      expect(find.text('Pending'), findsOneWidget);
+      await tester.pump();
+      expect(find.text('P0143'), findsOneWidget);
+      expect(find.text('Oxygen sensor circuit low voltage'), findsOneWidget);
+      expect(find.text('What P0143 means.'), findsOneWidget);
+      expect(find.text('Symptom one'), findsOneWidget);
+      expect(find.text('£80 – £160'), findsOneWidget);
+      expect(find.text('Typical UK garage price.'), findsOneWidget);
+      expect(find.text('However, if not fixed soon…'), findsOneWidget);
+      expect(find.text('£300 – £750'), findsOneWidget);
+      expect(find.text('Book a repair'), findsOneWidget);
+      expect(faults.markReadCalls, [
+        ['n-P0143'],
+      ], reason: 'opening marks it read');
     });
 
-    testWidgets('fault list explains when codes could not be analysed', (
+    testWidgets('fault detail says where the repair cost comes from', (
+      tester,
+    ) async {
+      final session = simulatorSession([MockObdTransport(healthyCar())]);
+      DtcNotification fault(String code, Map<String, dynamic>? estimate) =>
+          DtcNotification.fromJson({
+            'id': 'n-$code',
+            'vehicle_id': 'vehicle-1',
+            'code': code,
+            'severity': 'MEDIUM',
+            'status': 'PENDING',
+            'catalog': catalogRow(code, source: 'ai_generated'),
+            'cost_estimate': estimate,
+          });
+
+      await tester.pumpWidget(
+        app(
+          FaultDetailPage(
+            notification: fault('P0137', {
+              'min': 135,
+              'max': 195,
+              'basis': 'mechanic_rates',
+              'parts': ['Lambda sensor', 'Exhaust gasket'],
+            }),
+            session: session,
+            repairStats: (_) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('£135 – £195'), findsOneWidget);
+      expect(
+        find.text(
+          "Your mechanic's labour rate plus typical UK prices for: "
+          'Lambda sensor, Exhaust gasket.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('This explanation was written by AI'),
+        findsOneWidget,
+      );
+
+      await tester.pumpWidget(
+        app(
+          FaultDetailPage(
+            key: const ValueKey('ai'),
+            notification: fault('P0141', {
+              'min': 120,
+              'max': 260,
+              'basis': 'ai_estimate',
+            }),
+            session: session,
+            repairStats: (_) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('£120 – £260'), findsOneWidget);
+      expect(find.text('AI estimate.'), findsOneWidget);
+
+      await tester.pumpWidget(
+        app(
+          FaultDetailPage(
+            key: const ValueKey('none'),
+            notification: fault('P0300', null),
+            session: session,
+            repairStats: (_) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Estimated cost to fix now'), findsNothing);
+      expect(find.byKey(const ValueKey('cost-basis')), findsNothing);
+    });
+
+    testWidgets('fault list explains when codes could not be saved', (
       tester,
     ) async {
       final session = await scannedSession(tester, vehicleId: null);
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 20));
-      }
       await tester.pumpWidget(app(FaultListPage(session: session)));
 
       expect(
@@ -224,20 +305,28 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('P0143'), findsOneWidget, reason: 'codes still shown');
+      expect(find.text('Unbooked'), findsNothing, reason: 'not saved');
     });
 
     testWidgets('home shows the last engine readings', (tester) async {
       final session = await scannedSession(tester);
-      await tester.pumpWidget(app(HomePage(session: session)));
+      await tester.pumpWidget(
+        app(HomePage(session: session, appointments: FakeAppointmentBackend())),
+      );
 
       expect(find.text('Last engine data'), findsOneWidget);
       expect(find.text('1726'), findsOneWidget);
       expect(find.text('83 °C'), findsOneWidget);
     });
 
-    testWidgets('home shows the scanned fault counts', (tester) async {
+    testWidgets('home shows the fault counts, fuel and garage cards', (
+      tester,
+    ) async {
       final session = await scannedSession(tester);
-      await tester.pumpWidget(app(HomePage(session: session)));
+      await tester.pumpWidget(
+        app(HomePage(session: session, appointments: FakeAppointmentBackend())),
+      );
+      await tester.pump();
 
       expect(
         find.text('7 Error codes found', findRichText: true),
@@ -245,19 +334,23 @@ void main() {
       );
       expect(find.text('6'), findsOneWidget);
       expect(find.text('1'), findsOneWidget);
+      expect(find.text('No trips recorded yet'), findsOneWidget);
+      expect(find.text('Your repair partner'), findsOneWidget);
     });
 
-    testWidgets('without a scan the demo data is unchanged', (tester) async {
+    testWidgets('without a scan nothing is made up', (tester) async {
       final session = simulatorSession([MockObdTransport(healthyCar())]);
-      await tester.pumpWidget(app(HomePage(session: session)));
+      await tester.pumpWidget(
+        app(HomePage(session: session, appointments: FakeAppointmentBackend())),
+      );
       expect(
-        find.text('4 Error codes found', findRichText: true),
+        find.text('– Error codes found', findRichText: true),
         findsOneWidget,
       );
       expect(find.textContaining('engine data'), findsNothing);
 
       await tester.pumpWidget(app(FaultListPage(session: session)));
-      expect(find.text('P0320'), findsOneWidget);
+      expect(find.text('No scan yet'), findsOneWidget);
     });
   });
 }

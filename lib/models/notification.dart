@@ -1,15 +1,41 @@
+import 'dtc_catalog_entry.dart';
 import 'enums.dart';
 
-/// Data model for the `notification` table.
+/// The appointment booked for a fault (from `get_vehicle_faults`).
+class FaultAppointment {
+  const FaultAppointment({
+    required this.id,
+    required this.scheduledDate,
+    required this.status,
+  });
+
+  final String id;
+  final DateTime scheduledDate;
+  final AppointmentStatus status;
+
+  static FaultAppointment? fromJson(Object? json) {
+    if (json is! Map<String, dynamic>) return null;
+    final date = DateTime.tryParse(json['scheduled_date'] as String? ?? '');
+    final id = json['id'] as String?;
+    if (date == null || id == null) return null;
+    return FaultAppointment(
+      id: id,
+      scheduledDate: date,
+      status: AppointmentStatus.fromString(json['status'] as String?),
+    );
+  }
+}
+
+/// A fault (row of the `notification` table) on one of the driver's cars.
 ///
 /// Named `DtcNotification` to avoid collision with Flutter's built-in
-/// [Notification] widget class. Represents an OBD2 diagnostic trouble
-/// code (DTC) detected on a vehicle.
+/// [Notification] widget class.
 ///
-/// Rows are written by the Make.com diagnostic scenario, which stores the
-/// fault code (e.g. `P0420`) in `raw_code` and the AI's plain-language
-/// explanation in `code`. [DtcNotification.fromJson] maps those back to
-/// [code] and [description].
+/// Faults read through `record_fault_scan` / `get_vehicle_faults` carry
+/// their [catalog] entry (the plain-English explanation) and any booked
+/// [appointment]. Rows written by the old Make.com scenario keep their layout
+/// (code in `raw_code`, AI text in `code`); the AI text is
+/// [legacyDescription].
 class DtcNotification {
   const DtcNotification({
     required this.id,
@@ -20,10 +46,15 @@ class DtcNotification {
     this.resolvedAt,
     this.status,
     this.rawCode,
-    this.description,
+    this.isRead = false,
+    this.catalog,
+    this.costEstimate,
+    this.legacyDescription,
+    this.appointment,
+    this.isRecorded = true,
   });
 
-  /// UUID primary key.
+  /// UUID primary key (`obd-…` for codes not saved yet).
   final String id;
 
   final DateTime? createdAt;
@@ -31,39 +62,91 @@ class DtcNotification {
   /// FK to the vehicle that reported this code.
   final String vehicleId;
 
-  /// Human-readable or standardised fault code, e.g. "P0230".
+  /// Standard fault code, e.g. "P0420".
   final String code;
 
   /// Timestamp when the fault was resolved (null = still active).
   final DateTime? resolvedAt;
 
-  /// Severity classification.
   final NotificationSeverity severity;
 
-  /// Current status of this notification.
+  /// PENDING (not booked), BOOKED or RESOLVED.
   final NotificationStatus? status;
 
-  /// Raw OBD2 hex code returned by the ECU.
   final String? rawCode;
 
-  /// The AI's plain-language explanation of the fault, once analysed.
-  final String? description;
+  /// Opened by the driver (drives the unread badge).
+  final bool isRead;
+
+  /// Plain-English explanation, once the code is in `dtc_catalog`.
+  final DtcCatalogEntry? catalog;
+
+  /// What fixing it now is likely to cost (worked out by the server for the
+  /// driver's mechanic).
+  final CostEstimate? costEstimate;
+
+  /// AI text on rows written by the Make.com scenario.
+  final String? legacyDescription;
+
+  /// Live appointment booked for this fault.
+  final FaultAppointment? appointment;
+
+  /// `false` for codes from the current scan that are not saved yet (no
+  /// analysis yet, can't be booked).
+  final bool isRecorded;
 
   static final RegExp _dtcPattern = RegExp(r'^[PCBU][0-3][0-9A-F]{3}$');
 
+  /// Short plain-English description, when the code has been analysed.
+  String? get description => catalog?.shortTitle ?? legacyDescription;
+
+  bool get hasAnalysis => description != null;
+
   /// Whether this notification is still active (not yet resolved).
   bool get isActive =>
-      status == NotificationStatus.pending || resolvedAt == null;
+      status != NotificationStatus.resolved && resolvedAt == null;
+
+  bool get isBooked =>
+      status == NotificationStatus.booked || appointment != null;
+
+  /// Can be booked in for repair from the app.
+  bool get canBook => isRecorded && isActive && !isBooked;
+
+  DtcNotification copyWith({bool? isRead, NotificationStatus? status}) =>
+      DtcNotification(
+        id: id,
+        vehicleId: vehicleId,
+        code: code,
+        severity: severity,
+        createdAt: createdAt,
+        resolvedAt: resolvedAt,
+        status: status ?? this.status,
+        rawCode: rawCode,
+        isRead: isRead ?? this.isRead,
+        catalog: catalog,
+        costEstimate: costEstimate,
+        legacyDescription: legacyDescription,
+        appointment: appointment,
+        isRecorded: isRecorded,
+      );
 
   factory DtcNotification.fromJson(Map<String, dynamic> json) {
     final codeColumn = (json['code'] as String? ?? '').trim();
     final rawColumn = (json['raw_code'] as String?)?.trim();
 
-    // Scenario rows: DTC in raw_code, AI description in code.
-    final isAnalysedRow =
+    // Make.com rows: DTC in raw_code, AI description in code.
+    final isMakeRow =
         rawColumn != null &&
         _dtcPattern.hasMatch(rawColumn.toUpperCase()) &&
         !_dtcPattern.hasMatch(codeColumn.toUpperCase());
+
+    final catalogJson = json['catalog'];
+    final catalog = catalogJson is Map<String, dynamic>
+        ? DtcCatalogEntry.fromJson(catalogJson)
+        : null;
+    final legacy =
+        json['legacy_description'] as String? ??
+        (isMakeRow && codeColumn.isNotEmpty ? codeColumn : null);
 
     return DtcNotification(
       id: json['id'] as String? ?? '',
@@ -71,8 +154,7 @@ class DtcNotification {
           ? DateTime.tryParse(json['created_at'] as String)
           : null,
       vehicleId: json['vehicle_id'] as String? ?? '',
-      code: isAnalysedRow ? rawColumn.toUpperCase() : codeColumn,
-      description: isAnalysedRow && codeColumn.isNotEmpty ? codeColumn : null,
+      code: isMakeRow ? rawColumn.toUpperCase() : codeColumn.toUpperCase(),
       resolvedAt: json['resolved_at'] != null
           ? DateTime.tryParse(json['resolved_at'] as String)
           : null,
@@ -81,16 +163,15 @@ class DtcNotification {
           ? NotificationStatus.fromString(json['status'] as String?)
           : null,
       rawCode: rawColumn,
+      isRead: json['is_read'] == true,
+      catalog: catalog,
+      // Servers from before the parts formula send no cost_estimate: use the
+      // catalogue's own cost then.
+      costEstimate: json.containsKey('cost_estimate')
+          ? CostEstimate.fromJson(json['cost_estimate'])
+          : CostEstimate.fromCatalog(catalog),
+      legacyDescription: legacy,
+      appointment: FaultAppointment.fromJson(json['appointment']),
     );
   }
-
-  Map<String, dynamic> toJson() => {
-    'id': id,
-    'vehicle_id': vehicleId,
-    'code': description ?? code,
-    'resolved_at': resolvedAt?.toIso8601String(),
-    'severity': severity.toJson,
-    'status': status?.toJson,
-    'raw_code': rawCode,
-  };
 }

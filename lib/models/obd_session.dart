@@ -27,16 +27,24 @@ class LiveTelemetry {
     required this.updatedAt,
     this.engineRpm,
     this.coolantTemperatureCelsius,
+    this.speedKmh,
+    this.tripMpg,
   });
 
   /// `null` when the last read failed (e.g. `NO DATA` with the engine off).
   final double? engineRpm;
   final int? coolantTemperatureCelsius;
+  final int? speedKmh;
+
+  /// Average UK MPG of the current trip, once it is long enough to mean
+  /// something.
+  final double? tripMpg;
   final DateTime updatedAt;
 
   @override
   String toString() =>
-      'LiveTelemetry(rpm: $engineRpm, coolant: $coolantTemperatureCelsius °C)';
+      'LiveTelemetry(rpm: $engineRpm, coolant: $coolantTemperatureCelsius °C, '
+      'speed: $speedKmh km/h, trip: $tripMpg mpg)';
 }
 
 /// One command/response pair on the wire, kept for diagnostics.
@@ -110,7 +118,7 @@ class ObdDiagnosticReport {
       if (result?.errorOrNull case final error?) error,
   ];
 
-  /// Structured payload suitable for the Make.com diagnostic webhook.
+  /// Structured JSON summary of the scan (codes and readings).
   Map<String, dynamic> toJson() => {
     'adapter_version': handshake.valueOrNull?.adapterVersion,
     'stored_dtcs': [

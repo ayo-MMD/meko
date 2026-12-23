@@ -7,6 +7,9 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import '../core/env_config.dart';
 import '../core/error_reporter.dart';
+import '../core/fuel_economy.dart';
+import '../core/obd_pid_decoder.dart';
+import '../models/booking.dart';
 import '../models/diagnostic_trouble_code.dart';
 import '../models/enums.dart';
 import '../models/notification.dart';
@@ -17,8 +20,8 @@ import '../transports/obd_transport.dart';
 import '../transports/tcp_obd_transport.dart';
 import 'bluetooth_service.dart';
 import 'error_log_service.dart';
-import 'fault_code_reporter.dart';
-import 'notification_service.dart';
+import 'fault_service.dart';
+import 'fuel_log_service.dart';
 import 'obd_service.dart';
 import 'vehicle_registry.dart';
 
@@ -91,14 +94,21 @@ class VehicleConnectResult {
 ///
 /// Screens listen to this [ChangeNotifier] to refresh when a scan completes.
 ///
+/// ## Faults (cache first, AI only on a miss)
+/// Scanned codes are saved with `record_fault_scan`: codes already in the
+/// `dtc_catalog` become faults with their explanation straight away. Codes
+/// the catalogue doesn't know yet are sent once to the `dtc-explain` Edge
+/// Function (OpenAI), then saved. Saved faults are also loaded on launch
+/// ([loadSavedData]), before any scan.
+///
 /// ## Live data stream
 /// After a successful scan the session keeps the link busy: every
-/// [liveInterval] it reads RPM and coolant temperature into
-/// [liveTelemetry], and every [dtcRescanInterval] it re-reads stored and
-/// pending codes. Newly detected codes are sent to the Make.com diagnostic
-/// scenario through [FaultCodeReporter]. Everything shares the ObdService
-/// command queue, so polling never interleaves with other commands. The
-/// stream stops when the link drops, on [disconnect] and on [clear].
+/// [liveInterval] it reads RPM and coolant temperature (plus speed and air
+/// flow for trip fuel economy) into [liveTelemetry], and every
+/// [dtcRescanInterval] it re-reads stored and pending codes. Everything
+/// shares the ObdService command queue, so polling never interleaves with
+/// other commands. The stream stops when the link drops, on [disconnect]
+/// and on [clear]; the trip's MPG is then saved to `fuel_logs`.
 ///
 /// Identical errors are logged to `error_logs` at most once a minute, so a
 /// failing poll (e.g. `NO DATA` with the engine off) can't flood the table.
@@ -108,13 +118,12 @@ class VehicleSession extends ChangeNotifier {
     ObdTransport Function()? simulatorTransportFactory,
     ObdTimeouts timeouts = const ObdTimeouts(),
     ErrorReporter? errorReporter,
-    FaultCodeReporter? faultReporter,
-    Future<List<DtcNotification>> Function(
-      String vehicleId,
-      List<String> codes,
-    )?
-    analysisLoader,
+    FaultBackend? faultBackend,
+    FuelLogBackend? fuelLogs,
     Future<String?> Function(String? vin)? vehicleResolver,
+    Future<String?> Function()? savedVehicleLookup,
+    bool Function(String? vehicleId)? isDieselVehicle,
+    FuelEconomyTracker? tripTracker,
     this.liveInterval = const Duration(seconds: 1),
     this.dtcRescanInterval = const Duration(seconds: 60),
     this.reconnectDelays = const [
@@ -124,16 +133,22 @@ class VehicleSession extends ChangeNotifier {
       Duration(seconds: 60),
     ],
     this.maxReconnectAttempts = 8,
+    this.explainRetryInterval = const Duration(minutes: 10),
+    this.tripLogInterval = const Duration(minutes: 30),
   }) : mode = mode ?? ObdLinkMode.fromEnvironment(),
        _simulatorTransportFactory = simulatorTransportFactory,
        _timeouts = timeouts,
        _reporter = _throttled(errorReporter ?? ErrorLogService.log),
-       _faultReporter =
-           faultReporter ?? FaultCodeReporter(errorReporter: errorReporter),
-       _analysisLoader =
-           analysisLoader ?? NotificationService.openNotifications,
+       _faults = faultBackend ?? const SupabaseFaultBackend(),
+       _fuelLogs = fuelLogs ?? const SupabaseFuelLogBackend(),
        _vehicleResolver =
-           vehicleResolver ?? ((vin) => VehicleRegistry.resolve(vin: vin));
+           vehicleResolver ?? ((vin) => VehicleRegistry.resolve(vin: vin)),
+       _savedVehicleLookup =
+           savedVehicleLookup ?? VehicleRegistry.currentVehicleId,
+       _isDiesel =
+           isDieselVehicle ??
+           ((id) => VehicleRegistry.cachedVehicle(id)?.isDiesel ?? false),
+       _trip = tripTracker ?? FuelEconomyTracker();
 
   /// App-wide session used by the onboarding and diagnostic screens.
   static final VehicleSession instance = VehicleSession();
@@ -142,34 +157,52 @@ class VehicleSession extends ChangeNotifier {
   final ObdTransport Function()? _simulatorTransportFactory;
   final ObdTimeouts _timeouts;
   final ErrorReporter _reporter;
-  final FaultCodeReporter _faultReporter;
-
-  /// Loads the AI analysis (`notification` rows) for a vehicle's codes.
-  final Future<List<DtcNotification>> Function(
-    String vehicleId,
-    List<String> codes,
-  )
-  _analysisLoader;
+  final FaultBackend _faults;
+  final FuelLogBackend _fuelLogs;
 
   /// Finds or registers the connected car's vehicle record from its VIN.
   final Future<String?> Function(String? vin) _vehicleResolver;
 
+  /// The signed-in customer's vehicle before any car is connected.
+  final Future<String?> Function() _savedVehicleLookup;
+
+  /// Whether a vehicle runs on diesel (no air-flow fuel economy).
+  final bool Function(String? vehicleId) _isDiesel;
+
   /// VIN read from the connected car (`null` if it doesn't report one).
   String? _vin;
 
-  /// Vehicle record the fault codes are reported against.
+  /// Vehicle record the connected car's fault codes are reported against.
   String? _vehicleId;
 
-  /// Why some codes have no AI analysis, for the fault screens.
+  /// Last vehicle whose faults were loaded (kept across reconnects).
+  String? _knownVehicleId;
+
+  /// Why some codes have no analysis, for the fault screens.
   String? _analysisNotice;
 
   bool _analysisInFlight = false;
 
-  /// Latest AI analysis per fault code (from the Make.com scenario).
-  final Map<String, DtcNotification> _analysis = {};
+  /// Open faults on record for [vehicleId], by code.
+  final Map<String, DtcNotification> _savedFaults = {};
+  bool _savedFaultsLoaded = false;
 
-  /// Codes sent to Make.com whose analysis hasn't come back yet.
+  /// Bumped by [clear]: replies to requests made before it are dropped, so
+  /// a slow response can't refill the screens after sign-out.
+  int _epoch = 0;
+
+  /// Codes with the AI (dtc-explain) right now.
   final Set<String> _analysing = {};
+
+  /// After a failed AI lookup, wait this long before asking again (codes
+  /// are still saved on every rescan).
+  final Duration explainRetryInterval;
+  DateTime? _explainBlockedUntil;
+
+  /// While driving, a trip's MPG is saved at least this often.
+  final Duration tripLogInterval;
+  final FuelEconomyTracker _trip;
+  final ValueNotifier<FuelLog?> _latestFuelLog = ValueNotifier(null);
 
   /// How often live readings are taken; `null` disables the stream.
   final Duration? liveInterval;
@@ -239,56 +272,131 @@ class VehicleSession extends ChangeNotifier {
   /// Endpoint of the active link, e.g. `TCP 127.0.0.1:35000`.
   String? get linkDescription => _service?.transport.description;
 
-  /// The last scan's codes in the shape the fault screens use, or `null`
-  /// when no scan has run yet.
+  /// The car's open faults: those on record (with their catalogue
+  /// explanation) plus any just-scanned codes not saved yet. `null` until
+  /// either a scan ran or the saved faults were loaded ([loadSavedData]).
   ///
-  /// Codes the AI has analysed carry its [DtcNotification.description] and
-  /// severity. Until then the severity is provisional: stored (confirmed)
-  /// codes show as high, pending codes as medium.
+  /// Sorted by severity, then code. Unsaved codes get a provisional
+  /// severity: stored (confirmed) codes high, pending codes medium.
   List<DtcNotification>? get faultNotifications {
     final report = _report;
-    if (report == null) return null;
-    return [
-      for (final dtc in report.allDtcs)
-        if (_analysis[dtc.code] case final ai?)
-          DtcNotification(
-            id: ai.id,
-            vehicleId: ai.vehicleId,
-            code: dtc.code,
-            description: ai.description,
-            severity: ai.severity,
-            status: ai.status ?? NotificationStatus.pending,
-            rawCode: dtc.rawHex,
-            createdAt: ai.createdAt ?? _reportedAt,
-          )
-        else
-          DtcNotification(
-            id: 'obd-${dtc.status.name}-${dtc.code}',
-            vehicleId: '',
-            code: dtc.code,
-            severity: dtc.status == DtcStatus.stored
-                ? NotificationSeverity.high
-                : NotificationSeverity.medium,
-            status: NotificationStatus.pending,
-            rawCode: dtc.rawHex,
-            createdAt: _reportedAt,
-          ),
-    ];
+    if (report == null && !_savedFaultsLoaded) return null;
+
+    final byCode = <String, DtcNotification>{..._savedFaults};
+    for (final dtc in report?.allDtcs ?? const <DiagnosticTroubleCode>[]) {
+      byCode.putIfAbsent(
+        dtc.code,
+        () => DtcNotification(
+          id: 'obd-${dtc.status.name}-${dtc.code}',
+          vehicleId: _vehicleId ?? '',
+          code: dtc.code,
+          severity: dtc.status == DtcStatus.stored
+              ? NotificationSeverity.high
+              : NotificationSeverity.medium,
+          status: NotificationStatus.pending,
+          rawCode: dtc.rawHex,
+          createdAt: _reportedAt,
+          isRecorded: false,
+        ),
+      );
+    }
+    return byCode.values.toList()..sort(_bySeverityThenCode);
   }
 
-  /// Whether [code] has been sent to Make.com and is awaiting its AI
-  /// analysis.
+  static int _bySeverityThenCode(DtcNotification a, DtcNotification b) {
+    final bySeverity = NotificationSeverity.values
+        .indexOf(a.severity)
+        .compareTo(NotificationSeverity.values.indexOf(b.severity));
+    return bySeverity != 0 ? bySeverity : a.code.compareTo(b.code);
+  }
+
+  /// The fault for [code] as currently known (e.g. after it was booked).
+  DtcNotification? faultFor(String code) {
+    for (final fault in faultNotifications ?? const <DtcNotification>[]) {
+      if (fault.code == code) return fault;
+    }
+    return null;
+  }
+
+  /// Saved faults the driver hasn't opened yet (Fault list badge).
+  int get unreadFaultCount =>
+      _savedFaults.values.where((f) => f.isActive && !f.isRead).length;
+
+  /// Whether [code] is with the AI right now (first time Meko sees it).
   bool isAnalysing(String code) => _analysing.contains(code);
 
   /// VIN reported by the connected car, if any.
   String? get vin => _vin;
 
-  /// Vehicle record the current fault codes are reported against.
-  String? get vehicleId => _vehicleId;
+  /// Vehicle record the faults belong to: the connected car, or the
+  /// customer's saved vehicle before any connection.
+  String? get vehicleId => _vehicleId ?? _knownVehicleId;
 
-  /// User-facing reason why some fault codes have no AI analysis yet, or
+  /// User-facing reason why some fault codes have no analysis yet, or
   /// `null` when everything is analysed (or nothing needs analysing).
   String? get analysisNotice => _analysisNotice;
+
+  /// Latest trip fuel economy on record for [vehicleId].
+  ValueListenable<FuelLog?> get latestFuelLog => _latestFuelLog;
+
+  /// Loads the customer's saved faults and latest fuel economy, so the
+  /// screens are filled in before any car is connected. Safe to call again
+  /// (pull to refresh, after booking).
+  Future<void> loadSavedData() async {
+    final epoch = _epoch;
+    try {
+      final id = vehicleId ?? await _savedVehicleLookup();
+      if (epoch != _epoch) return;
+      if (id == null) {
+        _savedFaultsLoaded = true;
+        notifyListeners();
+        return;
+      }
+      _knownVehicleId = id;
+      await Future.wait([
+        _refreshSavedFaults(id, epoch),
+        _refreshFuelLog(id, epoch),
+      ]);
+    } catch (e) {
+      reportInBackground(_reporter, 'VehicleSession.loadSavedData', e);
+    }
+  }
+
+  /// Re-reads the open faults on record (e.g. after booking or cancelling).
+  Future<void> refreshFaults() async {
+    final id = vehicleId;
+    if (id == null) return loadSavedData();
+    try {
+      await _refreshSavedFaults(id, _epoch);
+    } catch (e) {
+      reportInBackground(_reporter, 'VehicleSession.refreshFaults', e);
+    }
+  }
+
+  /// Marks faults as opened by the driver.
+  Future<void> markFaultsRead(Iterable<DtcNotification> faults) async {
+    final ids = <String>[];
+    for (final fault in faults) {
+      final saved = _savedFaults[fault.code];
+      if (saved == null || saved.isRead) continue;
+      _savedFaults[fault.code] = saved.copyWith(isRead: true);
+      ids.add(saved.id);
+    }
+    if (ids.isEmpty) return;
+    notifyListeners();
+    try {
+      await _faults.markRead(ids);
+    } catch (e) {
+      reportInBackground(_reporter, 'VehicleSession.markFaultsRead', e);
+    }
+  }
+
+  /// Trip fuel economy history of [vehicleId], newest first.
+  Future<List<FuelLog>> fuelHistory() async {
+    final id = vehicleId;
+    if (id == null) return const [];
+    return _fuelLogs.list(id);
+  }
 
   /// Opens the link, runs the ELM327 handshake and a full diagnostic scan.
   ///
@@ -308,6 +416,7 @@ class VehicleSession extends ChangeNotifier {
   Future<void> disconnect() async {
     _stopAutoReconnect();
     await _closeLink();
+    unawaited(_endTrip());
     notifyListeners();
   }
 
@@ -335,11 +444,17 @@ class VehicleSession extends ChangeNotifier {
     _report = null;
     _reportedAt = null;
     _live.value = null;
-    _faultReporter.reset();
-    _analysis.clear();
+    _epoch++;
+    _analysisInFlight = false;
+    _savedFaults.clear();
+    _savedFaultsLoaded = false;
     _analysing.clear();
+    _explainBlockedUntil = null;
+    _trip.reset();
+    _latestFuelLog.value = null;
     _vin = null;
     _vehicleId = null;
+    _knownVehicleId = null;
     _analysisNotice = null;
     notifyListeners();
   }
@@ -349,6 +464,7 @@ class VehicleSession extends ChangeNotifier {
     _stopAutoReconnect();
     _stopLiveStream();
     _live.dispose();
+    _latestFuelLog.dispose();
     super.dispose();
   }
 
@@ -410,8 +526,10 @@ class VehicleSession extends ChangeNotifier {
       final report = await service.runFullDiagnostic();
 
       // Identify the car so its fault codes land on the right vehicle record.
-      _vin = (await service.readVin()).valueOrNull;
-      _vehicleId = null;
+      // A reconnect to the same car keeps its vehicle record.
+      final vin = (await service.readVin()).valueOrNull;
+      if (vin == null || vin != _vin) _vehicleId = null;
+      _vin = vin;
 
       final now = DateTime.now();
       _report = report;
@@ -434,8 +552,8 @@ class VehicleSession extends ChangeNotifier {
       notifyListeners();
       onStep(VehicleConnectStep.scanComplete);
 
-      // Fire-and-forget: the Make.com scenario can take a while per code.
-      unawaited(_analyseFaults(report.allDtcs));
+      // Fire-and-forget: a first-time code can take a while to explain.
+      unawaited(_syncFaults(report.allDtcs));
       _startLiveStream();
       return VehicleConnectResult.success(report);
     } catch (e) {
@@ -508,58 +626,80 @@ class VehicleSession extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
-  // AI fault analysis (Make.com → notification rows)
+  // Faults: catalogue first, AI (dtc-explain) only for unknown codes
   // ---------------------------------------------------------------------------
 
-  /// Links the car to a vehicle record, shows any existing AI analysis for
-  /// [dtcs], sends codes without one to Make.com, then loads the new analysis
-  /// once the scenario has replied. Anything left unanalysed is retried on
-  /// the next rescan while connected.
-  Future<void> _analyseFaults(List<DiagnosticTroubleCode> dtcs) async {
+  /// Links the car to a vehicle record and saves [dtcs]. Codes already in
+  /// the catalogue are saved with their explanation straight away; unknown
+  /// codes are explained by the AI once, then saved. Anything left over is
+  /// retried on the next rescan while connected.
+  Future<void> _syncFaults(List<DiagnosticTroubleCode> dtcs) async {
     if (_analysisInFlight) return;
-    if (dtcs.isEmpty) {
-      _setNotice(null);
-      return;
-    }
     _analysisInFlight = true;
+    final epoch = _epoch;
     final codes = [
       ...{for (final dtc in dtcs) dtc.code},
     ];
     try {
       final vehicleId = await _ensureVehicle();
+      if (epoch != _epoch) return;
       if (vehicleId == null) {
         _setNotice(
-          "This car isn't linked to your account yet, so its fault codes "
-          "haven't been analysed. Meko will keep trying while connected.",
+          codes.isEmpty
+              ? null
+              : "This car isn't linked to your account yet, so its fault "
+                    "codes haven't been saved. Meko will keep trying while "
+                    'connected.',
         );
         return;
       }
 
-      await _loadAnalysis(vehicleId, codes);
+      final scan = await _faults.recordScan(vehicleId, codes);
+      if (!_applySavedFaults(vehicleId, scan.faults, epoch)) return;
 
-      final missing = codes.where((c) => !_analysis.containsKey(c)).toSet();
-      if (missing.isNotEmpty) {
-        _analysing.addAll(missing);
+      final blockedUntil = _explainBlockedUntil;
+      final mayExplain =
+          blockedUntil == null || DateTime.now().isAfter(blockedUntil);
+      if (scan.missing.isNotEmpty && mayExplain) {
+        _analysing.addAll(scan.missing);
         notifyListeners();
+        try {
+          final explained = await _faults.explainCodes(scan.missing);
+          if (explained.length < scan.missing.length) {
+            _explainBlockedUntil = DateTime.now().add(explainRetryInterval);
+          }
+          if (explained.isNotEmpty && epoch == _epoch) {
+            final rescan = await _faults.recordScan(vehicleId, codes);
+            _applySavedFaults(vehicleId, rescan.faults, epoch);
+          }
+        } catch (e) {
+          _explainBlockedUntil = DateTime.now().add(explainRetryInterval);
+          reportInBackground(_reporter, 'VehicleSession.explainCodes', e);
+        } finally {
+          _analysing.removeAll(scan.missing);
+        }
+        if (epoch != _epoch) return;
       }
-      final sent = await _faultReporter.reportNew(dtcs, vehicleId: vehicleId);
-      _analysing.removeAll(missing);
-      if (sent.isNotEmpty) await _loadAnalysis(vehicleId, codes);
 
-      final unanalysed = codes.where((c) => !_analysis.containsKey(c)).length;
+      final unanalysed = codes
+          .where((c) => !_savedFaults.containsKey(c))
+          .length;
       _setNotice(
         unanalysed == 0
             ? null
             : 'Analysis is not available yet for $unanalysed fault '
-                  'code${unanalysed == 1 ? '' : 's'}. Meko will keep trying '
-                  'while connected.',
+                  'code${unanalysed == 1 ? '' : 's'}. Meko will try again '
+                  'shortly.',
       );
     } catch (e) {
-      _analysing.removeAll(codes);
-      reportInBackground(_reporter, 'VehicleSession.analyseFaults', e);
+      if (epoch == _epoch) {
+        reportInBackground(_reporter, 'VehicleSession.syncFaults', e);
+      }
     } finally {
-      _analysisInFlight = false;
-      notifyListeners();
+      if (epoch == _epoch) {
+        _analysisInFlight = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -568,8 +708,11 @@ class VehicleSession extends ChangeNotifier {
     final known = _vehicleId;
     if (known != null) return known;
     final vinNote = _vin == null ? 'no VIN reported' : 'VIN reported';
+    final epoch = _epoch;
     try {
-      _vehicleId = await _vehicleResolver(_vin);
+      final id = await _vehicleResolver(_vin);
+      if (epoch != _epoch) return null; // signed out meanwhile
+      _vehicleId = id;
     } catch (e) {
       reportInBackground(
         _reporter,
@@ -589,25 +732,80 @@ class VehicleSession extends ChangeNotifier {
     return _vehicleId;
   }
 
-  Future<void> _loadAnalysis(String vehicleId, List<String> codes) async {
-    try {
-      final rows = await _analysisLoader(vehicleId, codes);
-      final latest = <String, DtcNotification>{};
-      for (final row in rows) {
-        latest.putIfAbsent(row.code, () => row); // rows are newest first
-      }
-      if (latest.isEmpty) return;
-      _analysis.addAll(latest);
-      notifyListeners();
-    } catch (e) {
-      reportInBackground(_reporter, 'VehicleSession.loadAnalysis', e);
+  Future<void> _refreshSavedFaults(String vehicleId, int epoch) async {
+    final faults = await _faults.loadOpenFaults(vehicleId);
+    _applySavedFaults(vehicleId, faults, epoch);
+  }
+
+  /// Replaces the faults on record; `false` (ignored) when the reply is
+  /// from before [clear].
+  bool _applySavedFaults(
+    String vehicleId,
+    List<DtcNotification> faults,
+    int epoch,
+  ) {
+    if (epoch != _epoch) return false;
+    if (_knownVehicleId != null &&
+        _knownVehicleId != vehicleId &&
+        _savedFaults.isNotEmpty) {
+      _latestFuelLog.value = null; // a different car
     }
+    _knownVehicleId = vehicleId;
+    _savedFaults
+      ..clear()
+      ..addEntries([
+        for (final fault in faults)
+          if (fault.isActive && fault.code.isNotEmpty)
+            MapEntry(fault.code, fault),
+      ]);
+    _savedFaultsLoaded = true;
+    notifyListeners();
+    return true;
   }
 
   void _setNotice(String? notice) {
     if (_analysisNotice == notice) return;
     _analysisNotice = notice;
     notifyListeners();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Trip fuel economy
+  // ---------------------------------------------------------------------------
+
+  Future<void> _refreshFuelLog(String vehicleId, int epoch) async {
+    final logs = await _fuelLogs.list(vehicleId, limit: 1);
+    if (epoch != _epoch) return;
+    _latestFuelLog.value = logs.isEmpty ? null : logs.first;
+  }
+
+  /// Saves the trip so far when it is long enough, then starts a new one.
+  Future<void> _endTrip() async {
+    final vehicleId = _vehicleId;
+    final mpg = _trip.mpg;
+    final miles = _trip.distanceMiles;
+    final loggable = _trip.isLoggable;
+    final epoch = _epoch;
+    _trip.reset();
+    if (!loggable || vehicleId == null || mpg == null) return;
+    try {
+      final log = await _fuelLogs.save(vehicleId, mpg, miles);
+      if (epoch == _epoch) _latestFuelLog.value = log;
+    } catch (e) {
+      reportInBackground(_reporter, 'VehicleSession.saveFuelLog', e);
+    }
+  }
+
+  /// Whether to read speed and air flow for fuel economy: the car reports
+  /// both and isn't a diesel (the air-flow method only works for petrol).
+  bool _tracksFuel(ObdService service) {
+    final info = service.adapterInfo;
+    if (info == null ||
+        !info.supportsPid(ObdPidDecoder.vehicleSpeed) ||
+        !info.supportsPid(ObdPidDecoder.massAirFlow)) {
+      return false;
+    }
+    return !_isDiesel(vehicleId);
   }
 
   // ---------------------------------------------------------------------------
@@ -639,13 +837,32 @@ class VehicleSession extends ChangeNotifier {
     try {
       final rpm = await service.readEngineRpm();
       final coolant = await service.readCoolantTemperature();
+      int? speed;
+      if (_tracksFuel(service)) {
+        speed = (await service.readVehicleSpeed()).valueOrNull;
+        final maf = (await service.readMassAirFlow()).valueOrNull;
+        _trip.addSample(
+          at: DateTime.now(),
+          speedKmh: speed,
+          mafGramsPerSecond: maf,
+        );
+      }
       if (!identical(service, _service)) return; // reconnected meanwhile
 
       _live.value = LiveTelemetry(
         engineRpm: rpm.valueOrNull,
         coolantTemperatureCelsius: coolant.valueOrNull,
+        speedKmh: speed,
+        tripMpg: _trip.isLoggable ? _trip.mpg : null,
         updatedAt: DateTime.now(),
       );
+
+      // Long drive: save what we have, in case the app is closed abruptly.
+      final tripStart = _trip.startedAt;
+      if (tripStart != null &&
+          DateTime.now().difference(tripStart) >= tripLogInterval) {
+        await _endTrip();
+      }
 
       final lastScan = _lastDtcScanAt;
       if (lastScan == null ||
@@ -660,7 +877,7 @@ class VehicleSession extends ChangeNotifier {
   }
 
   /// Re-reads stored/pending codes, updates [report] when they changed and
-  /// reports new ones to Make.com. A failed read keeps the previous result.
+  /// saves new ones. A failed read keeps the previous result.
   Future<void> _rescanFaultCodes(
     ObdService service,
     ObdResult<double> rpm,
@@ -690,10 +907,10 @@ class VehicleSession extends ChangeNotifier {
       _report = updated;
       _reportedAt = DateTime.now();
       notifyListeners();
-      unawaited(_analyseFaults(updated.allDtcs));
-    } else if (updated.allDtcs.any((d) => !_analysis.containsKey(d.code))) {
-      // Retry: vehicle link, Make.com call or its results failed earlier.
-      unawaited(_analyseFaults(updated.allDtcs));
+      unawaited(_syncFaults(updated.allDtcs));
+    } else if (updated.allDtcs.any((d) => !_savedFaults.containsKey(d.code))) {
+      // Retry: the vehicle link, saving or the AI lookup failed earlier.
+      unawaited(_syncFaults(updated.allDtcs));
     }
   }
 
@@ -733,6 +950,7 @@ class VehicleSession extends ChangeNotifier {
   /// range…): stop streaming and start reconnecting.
   void _onLinkLost() {
     _stopLiveStream();
+    unawaited(_endTrip());
     if (!_autoReconnect || _reconnecting || _inFlight != null) {
       notifyListeners();
       return;

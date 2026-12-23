@@ -36,38 +36,45 @@ enum ProfileStatus {
 }
 
 // ---------------------------------------------------------------------------
-// connection_type — vehicle.connection_type
+// connection_type — vehicle.connection_type (SMART_CAR, BLUETOOTH, MANUAL, NONE)
 // ---------------------------------------------------------------------------
 
 enum ConnectionType {
-  none,
-  vgate,
-  smartcar;
+  smartCar,
+
+  /// Vgate iCar Pro over Bluetooth LE.
+  bluetooth,
+  manual,
+  none;
 
   static ConnectionType fromString(String? value) {
-    switch (value?.toUpperCase()) {
-      case 'VGATE':
-        return ConnectionType.vgate;
+    switch (value?.toUpperCase().replaceAll('_', '')) {
       case 'SMARTCAR':
-        return ConnectionType.smartcar;
+        return ConnectionType.smartCar;
+      case 'BLUETOOTH':
+      case 'VGATE':
+        return ConnectionType.bluetooth;
+      case 'MANUAL':
+        return ConnectionType.manual;
       case 'NONE':
       default:
         return ConnectionType.none;
     }
   }
 
-  String get toJson => name.toUpperCase();
+  String get toJson => switch (this) {
+    ConnectionType.smartCar => 'SMART_CAR',
+    ConnectionType.bluetooth => 'BLUETOOTH',
+    ConnectionType.manual => 'MANUAL',
+    ConnectionType.none => 'NONE',
+  };
 
-  String get label {
-    switch (this) {
-      case ConnectionType.none:
-        return 'None';
-      case ConnectionType.vgate:
-        return 'Vgate Adapter';
-      case ConnectionType.smartcar:
-        return 'Smartcar';
-    }
-  }
+  String get label => switch (this) {
+    ConnectionType.smartCar => 'Smartcar',
+    ConnectionType.bluetooth => 'Vgate adapter',
+    ConnectionType.manual => 'Manual',
+    ConnectionType.none => 'None',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -175,18 +182,23 @@ enum NotificationSeverity {
 }
 
 // ---------------------------------------------------------------------------
-// notification_status — notification.status
+// notification_status — notification.status (PENDING, BOOKED, RESOLVED)
 // ---------------------------------------------------------------------------
 
 enum NotificationStatus {
-  /// Open fault, not yet dealt with (DB value `PENDING`).
+  /// Open fault with no appointment yet ("Unbooked").
   pending,
+
+  /// An appointment has been booked for this fault.
+  booked,
   resolved;
 
   static NotificationStatus fromString(String? value) {
     switch (value?.toUpperCase()) {
       case 'PENDING':
         return NotificationStatus.pending;
+      case 'BOOKED':
+        return NotificationStatus.booked;
       case 'RESOLVED':
         return NotificationStatus.resolved;
       default:
@@ -196,12 +208,130 @@ enum NotificationStatus {
 
   String get toJson => name.toUpperCase();
 
-  String get label {
-    switch (this) {
-      case NotificationStatus.pending:
-        return 'Pending';
-      case NotificationStatus.resolved:
-        return 'Resolved';
+  String get label => switch (this) {
+    NotificationStatus.pending => 'Unbooked',
+    NotificationStatus.booked => 'Booked',
+    NotificationStatus.resolved => 'Resolved',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// appointment.status (text: upcoming, active_job, completed, cancelled)
+// ---------------------------------------------------------------------------
+
+enum AppointmentStatus {
+  upcoming,
+
+  /// The mechanic is working on the car.
+  activeJob,
+  completed,
+  cancelled;
+
+  static AppointmentStatus fromString(String? value) {
+    switch (value?.toLowerCase()) {
+      case 'active_job':
+        return AppointmentStatus.activeJob;
+      case 'completed':
+        return AppointmentStatus.completed;
+      case 'cancelled':
+        return AppointmentStatus.cancelled;
+      case 'upcoming':
+      default:
+        return AppointmentStatus.upcoming;
+    }
+  }
+
+  String get toJson => switch (this) {
+    AppointmentStatus.upcoming => 'upcoming',
+    AppointmentStatus.activeJob => 'active_job',
+    AppointmentStatus.completed => 'completed',
+    AppointmentStatus.cancelled => 'cancelled',
+  };
+
+  String get label => switch (this) {
+    AppointmentStatus.upcoming => 'Upcoming',
+    AppointmentStatus.activeJob => 'In progress',
+    AppointmentStatus.completed => 'Completed',
+    AppointmentStatus.cancelled => 'Cancelled',
+  };
+
+  /// Still going ahead (shown under "Upcoming").
+  bool get isLive =>
+      this == AppointmentStatus.upcoming || this == AppointmentStatus.activeJob;
+}
+
+// ---------------------------------------------------------------------------
+// appointment.location_type (text: workshop, driver)
+// ---------------------------------------------------------------------------
+
+enum AppointmentLocation {
+  /// At the mechanic's workshop.
+  workshop,
+
+  /// At an address the driver gives (mobile repair).
+  driver;
+
+  static AppointmentLocation fromString(String? value) =>
+      value?.toLowerCase() == 'driver'
+      ? AppointmentLocation.driver
+      : AppointmentLocation.workshop;
+
+  String get toJson => name;
+
+  String get label => switch (this) {
+    AppointmentLocation.workshop => 'At the workshop',
+    AppointmentLocation.driver => 'At my address',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// dtc_catalog.source (text)
+// ---------------------------------------------------------------------------
+
+enum DtcSource {
+  /// Added by hand by the Meko team.
+  seedReference,
+
+  /// Written by the dtc-explain Edge Function (OpenAI) on first scan.
+  aiGenerated,
+
+  /// Checked by a mechanic.
+  mechanicVerified;
+
+  static DtcSource fromString(String? value) {
+    switch (value?.toLowerCase()) {
+      case 'ai_generated':
+        return DtcSource.aiGenerated;
+      case 'mechanic_verified':
+        return DtcSource.mechanicVerified;
+      default:
+        return DtcSource.seedReference;
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// cost_estimate.basis — how the driver's "cost to fix now" was worked out
+// ---------------------------------------------------------------------------
+
+enum CostBasis {
+  /// Typed into `dtc_catalog` by hand.
+  catalogue,
+
+  /// The code's likely parts at UK prices plus the mechanic's labour rate.
+  mechanicRates,
+
+  /// The dtc-explain AI's guess.
+  aiEstimate;
+
+  static CostBasis fromString(String? value) {
+    switch (value?.toLowerCase()) {
+      case 'mechanic_rates':
+        return CostBasis.mechanicRates;
+      case 'ai_estimate':
+        return CostBasis.aiEstimate;
+      default:
+        return CostBasis.catalogue;
     }
   }
 }

@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meko/core/fuel_economy.dart';
 import 'package:meko/models/appointment.dart';
+import 'package:meko/models/dtc_catalog_entry.dart';
 import 'package:meko/models/enums.dart';
 import 'package:meko/models/notification.dart';
 import 'package:meko/models/repair_partner.dart';
@@ -43,6 +44,56 @@ void main() {
   });
 
   group('Faults from get_vehicle_faults / record_fault_scan', () {
+    test('a reference-library fault has no title, costs or parts', () {
+      final fault = DtcNotification.fromJson({
+        'id': 'n-2',
+        'vehicle_id': 'v-1',
+        'code': 'P0302',
+        'severity': 'HIGH',
+        'status': 'PENDING',
+        'catalog': referenceRow('P0302'),
+        'cost_estimate': null,
+      });
+
+      expect(fault.title, isNull);
+      expect(
+        fault.description,
+        'Your engine misfired on P0302 instead of running smoothly.',
+        reason: 'lists fall back to the meaning',
+      );
+      expect(fault.hasAnalysis, isTrue);
+      expect(fault.costEstimate, isNull);
+      expect(CostEstimate.fromCatalog(fault.catalog), isNull);
+      expect(fault.catalog!.costIfIgnoredMin, isNull);
+      expect(fault.catalog!.likelyParts, isEmpty);
+    });
+
+    test('blank catalogue text counts as missing', () {
+      final fault = DtcNotification.fromJson({
+        'id': 'n-3',
+        'vehicle_id': 'v-1',
+        'code': 'P0302',
+        'severity': 'MEDIUM',
+        'legacy_description': '  ',
+        'catalog': {
+          ...referenceRow('P0302'),
+          'short_title': '   ',
+          'explanation': ' ',
+          'symptoms': ['  ', 'Rough idling '],
+          'consequences_if_ignored': null,
+          'likely_parts': null,
+        },
+      });
+
+      expect(fault.catalog!.shortTitle, isNull);
+      expect(fault.catalog!.explanation, isEmpty);
+      expect(fault.catalog!.symptoms, ['Rough idling']);
+      expect(fault.catalog!.consequencesIfIgnored, isEmpty);
+      expect(fault.catalog!.likelyParts, isEmpty);
+      expect(fault.legacyDescription, isNull);
+      expect(fault.description, isNull, reason: 'nothing to show yet');
+    });
+
     test('a catalogued fault with its booking', () {
       final result = FaultScanResult.fromJson({
         'faults': [

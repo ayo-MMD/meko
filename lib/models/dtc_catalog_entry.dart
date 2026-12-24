@@ -13,7 +13,7 @@ import 'enums.dart';
 class DtcCatalogEntry {
   const DtcCatalogEntry({
     required this.code,
-    required this.shortTitle,
+    this.shortTitle,
     required this.severity,
     required this.explanation,
     this.symptoms = const [],
@@ -29,11 +29,12 @@ class DtcCatalogEntry {
 
   final String code;
 
-  /// e.g. "System too lean (Bank 1)".
-  final String shortTitle;
+  /// e.g. "System too lean (Bank 1)". `null` for entries without one (the
+  /// reference library from the CSV has none): show [explanation] instead.
+  final String? shortTitle;
   final NotificationSeverity severity;
 
-  /// Opening paragraph: what the code means.
+  /// Opening paragraph: what the code means. Empty if missing.
   final String explanation;
 
   /// What the driver may notice.
@@ -55,7 +56,7 @@ class DtcCatalogEntry {
   factory DtcCatalogEntry.fromJson(Map<String, dynamic> json) {
     return DtcCatalogEntry(
       code: (json['code'] as String? ?? '').toUpperCase(),
-      shortTitle: (json['short_title'] as String? ?? '').trim(),
+      shortTitle: _text(json['short_title']),
       severity: NotificationSeverity.fromString(json['severity'] as String?),
       explanation: (json['explanation'] as String? ?? '').trim(),
       symptoms: _strings(json['symptoms']),
@@ -120,8 +121,18 @@ class CostEstimate {
   }
 }
 
+/// Trimmed text, or `null` when missing or blank.
+String? _text(Object? value) {
+  final text = value is String ? value.trim() : null;
+  return text == null || text.isEmpty ? null : text;
+}
+
 List<String> _strings(Object? value) => value is List
-    ? value.whereType<String>().where((s) => s.trim().isNotEmpty).toList()
+    ? value
+          .whereType<String>()
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList()
     : const [];
 
 double? _number(Object? value) => switch (value) {

@@ -1,0 +1,312 @@
+DTC code,Meaning in plain english,Symptoms,Consequences,Severity
+P0300,"One or more of your engine's cylinders failed to burn fuel properly, causing 
+your engine to misfire instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0301,"Your engine's cylinder 1 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0302,"Your engine's cylinder 2 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0303,"Your engine's cylinder 3 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0304,"Your engine's cylinder 4 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0305,"Your engine's cylinder 5 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0306,"Your engine's cylinder 6 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0307,"Your engine's cylinder 7 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0308,"Your engine's cylinder 8 failed to burn fuel properly, causing your engine to misfire 
+instead of running smoothly","1. Rough Idling
+2. Hesitation during acceleration
+3. Engine shaking","1. Can cause your exhaust to overheat
+2. Can melt your catalytic converter
+3. Can damage your engine",High
+P0420,"The catalytic converter in your exhaust is no longer scrubbing pollutants 
+as effectively as it should.","1. Reduced engine power
+2. Poor fuel economy
+3. Generates a rotten egg smell","1. If ignored for too long can cause your engine to
+choke",Low
+P0430,"The catalytic converter in your exhaust is no longer scrubbing pollutants 
+as effectively as it should.","1. Reduced engine power
+2. Poor fuel economy
+3. Generates a rotten egg smell","1. If ignored for too long can cause your engine to
+choke",Low
+P0171,"Your engine is running on too much air in comparison to fuel that is needed for it to 
+run smoothly, and that makes the engine run hotter than it should","1. Rough idling
+2. Hesitation whilst accelerating
+3. Engine revving up and down itself
+4. Difficulty in starting up especially after 
+being off overnight","1. Damaged pistons
+2. Burnt valves
+3. Catalytic converter failure",Medium
+P0174,"Your engine is running on too much air in comparison to fuel that is needed for it to 
+run smoothly, and that makes the engine run hotter than it should","1. Rough idling
+2. Hesitation whilst accelerating
+3. Engine revving up and down itself
+4. Difficulty in starting up especially after 
+being off overnight","1. Damaged pistons
+2. Burnt valves
+3. Catalytic converter failure",Medium
+P0442,"There is small quantity of fuel fumes escaping your fuel tank. It is usually caused by 
+a cracked seal on fuel tank cover","1. A little dip in fuel economy
+2. Small faint petrol smell","1. Nothing major other than the immediate 
+symptoms",Low
+P0455,"There is a considerable quantity of fuel fumes escaping your fuel tank. It is usually 
+caused by a cracked seal on fuel tank cover","1. A little dip in fuel economy
+2. Small faint petrol smell","1. Nothing major other than the immediate 
+symptoms",Low
+P0130,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0131,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0132,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0133,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0134,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0135,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0136,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0137,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0138,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0139,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0140,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0141,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0142,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0143,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0144,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0145,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0146,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0147,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0150,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0151,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0152,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0153,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0154,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0155,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0156,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0157,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0158,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0159,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0160,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0161,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0162,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0163,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0164,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0165,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0166,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0167,"one of the sensors in your exhaust pipe has stopped accurately measuring how much 
+unburned oxygen is leaving the engine, forcing your car's computer to guess how 
+much fuel to spray.","1. Poor fuel economy
+2. Rough idling
+3. Black smoke coming from the exhaust","1. Damages spark plugs
+2. Clogs catalytic converter",Medium
+P0101,"The sensor that measures how much air is rushing into your engine is sending 
+unrealistic numbers to the car's computer, causing it to inject the wrong amount of fuel.
+It is commonly caused by dirty sensor wire or air leak after the sensor ","1. Engine stalling shortly after starting
+2. Black exhaust smoke
+3. Sluggish acceleration","1. Could damage oxygen sensors
+2. Poor fuel economy
+3. Damage catalytic converter",Medium

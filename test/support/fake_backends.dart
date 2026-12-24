@@ -29,6 +29,29 @@ Map<String, dynamic> catalogRow(
   'source': source,
 };
 
+/// A `dtc_catalog` row from the reference library (supabase/seed/
+/// dtc_catalog.csv): meaning, symptoms, consequences and severity only. No
+/// short title, costs or likely parts.
+Map<String, dynamic> referenceRow(
+  String code, {
+  String severity = 'HIGH',
+  List<String> symptoms = const ['Rough idling', 'Engine shaking'],
+  List<String> consequences = const ['Can damage your engine'],
+}) => {
+  'code': code,
+  'short_title': null,
+  'severity': severity,
+  'explanation': 'Your engine misfired on $code instead of running smoothly.',
+  'symptoms': symptoms,
+  'consequences_if_ignored': consequences,
+  'cost_fix_now_min': null,
+  'cost_fix_now_max': null,
+  'cost_if_ignored_min': null,
+  'cost_if_ignored_max': null,
+  'likely_parts': <String>[],
+  'source': 'seed_reference',
+};
+
 /// In-memory stand-in for `record_fault_scan`, the `dtc-explain` Edge
 /// Function and `mark_faults_read`, with the same cache-first behaviour.
 class FakeFaultBackend implements FaultBackend {

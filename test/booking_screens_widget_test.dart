@@ -44,10 +44,20 @@ List<AppointmentSlot> _slots() {
   return [at(1, 9), at(1, 10), at(2, 14)];
 }
 
-Future<VehicleSession> _sessionWithFault(FakeFaultBackend faults) async {
-  faults
-    ..addCatalog('P0420', severity: 'HIGH', title: 'Catalyst below threshold')
-    ..addSaved('vehicle-1', 'P0420');
+Future<VehicleSession> _sessionWithFault(
+  FakeFaultBackend faults, {
+  Map<String, dynamic>? catalog,
+}) async {
+  if (catalog != null) {
+    faults.catalog['P0420'] = catalog;
+  } else {
+    faults.addCatalog(
+      'P0420',
+      severity: 'HIGH',
+      title: 'Catalyst below threshold',
+    );
+  }
+  faults.addSaved('vehicle-1', 'P0420');
   final session = VehicleSession(
     errorReporter: (_, _) async {},
     liveInterval: null,
@@ -154,6 +164,40 @@ void main() {
       expect(booking['title'], 'Catalyst below threshold');
       expect(booking['address'], isNull);
       expect(find.text('popped: true'), findsOneWidget);
+    });
+
+    testWidgets('a fault without a short title is booked as "Fault <code>"', (
+      tester,
+    ) async {
+      final faults = FakeFaultBackend();
+      final session = await _sessionWithFault(
+        faults,
+        catalog: referenceRow('P0420'),
+      );
+      final backend = FakeAppointmentBackend(
+        partner: _partner,
+        slots: _slots(),
+      );
+      final slots = _slots();
+      await _open(
+        tester,
+        BookingPage(
+          fault: session.faultFor('P0420'),
+          backend: backend,
+          session: session,
+          driverAddress: '1 High Street',
+        ),
+      );
+
+      expect(find.text('Fault P0420'), findsOneWidget);
+      expect(find.text('Fault code P0420'), findsNothing, reason: 'no repeat');
+      await tester.tap(find.text(MekoFormat.time(slots[0].start)));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.text('Book ${MekoFormat.dateTime(slots[0].start)}'),
+      );
+      await tester.pumpAndSettle();
+      expect(backend.bookings.single['title'], 'Fault P0420');
     });
 
     testWidgets('at my address needs an address', (tester) async {

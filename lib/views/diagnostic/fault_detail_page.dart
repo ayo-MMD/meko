@@ -131,7 +131,8 @@ class _FaultBody extends StatelessWidget {
                   fontWeight: FontWeight.w800,
                 ),
               ),
-              if (fault.description case final title?) ...[
+              // Only a real short title: the meaning is shown in full below.
+              if (fault.title case final title?) ...[
                 const SizedBox(height: 6),
                 Text(
                   title,
@@ -165,7 +166,7 @@ class _FaultBody extends StatelessWidget {
         const SizedBox(height: 28),
 
         // --- What it means ---
-        if (catalog != null) ...[
+        if (catalog != null && catalog.explanation.isNotEmpty) ...[
           const MekoSectionTitle('What this means'),
           Text(catalog.explanation, style: body),
         ] else if (fault.legacyDescription case final text?) ...[

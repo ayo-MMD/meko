@@ -60,6 +60,24 @@ costs one AI call ever. Add or correct rows by hand in the Table Editor
 - Secret: set `OPENAI_API_KEY` (and optionally `OPENAI_MODEL`) under
   Edge Functions → Secrets in the Supabase dashboard. It never goes in `.env`.
 
+### Reference library (CSV)
+
+`supabase/seed/dtc_catalog.csv` holds Meko's own explanations: code, meaning,
+symptoms, consequences and severity. It has no short title, costs or likely
+parts, so those stay empty and the apps show the meaning in place of a title
+and hide the cost tiles. After editing the CSV, regenerate the migration and
+run it in the SQL Editor:
+
+```sh
+python3 tool/dtc_catalog_csv_to_sql.py supabase/seed/dtc_catalog.csv \
+  > supabase/migrations/<timestamp>_dtc_catalog_reference_seed.sql
+```
+
+Blank cells (or `null`, `N/A`, `-`) are allowed: a code without a meaning is
+skipped so `dtc-explain` can still explain it, a missing severity becomes
+Medium, and missing lists stay empty. The migration only updates
+`seed_reference` rows, so it never overwrites AI- or mechanic-written entries.
+
 ### Estimated cost to fix now
 
 Worked out by the server each time faults load (never stored), in this order:

@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Turn supabase/seed/dtc_catalog.csv into a migration that fills dtc_catalog.
+
+    python3 tool/dtc_catalog_csv_to_sql.py supabase/seed/dtc_catalog.csv \
+        > supabase/migrations/<timestamp>_dtc_catalog_reference_seed.sql
+
+CSV columns: DTC code, Meaning in plain english, Symptoms, Consequences,
+Severity. Symptoms and Consequences are numbered lists, one item per line.
+
+Missing values are allowed. A blank cell, or one that only says null, N/A,
+none or "-", counts as empty:
+  - no meaning: the row is skipped, so the code stays unknown and dtc-explain
+    can still explain it later (a catalogue row stops that);
+  - no severity: MEDIUM, the table's default;
+  - no symptoms or consequences: an empty list, which the apps hide.
+
+The CSV only fills explanation, severity, symptoms and consequences_if_ignored.
+The other columns (short_title, costs, likely_parts) are left alone on existing
+rows and empty on new ones. Rows that dtc-explain or a mechanic wrote
+(source ai_generated / mechanic_verified) are never changed.
+
+Warnings go to stderr; the SQL goes to stdout.
+"""
+
+import csv
+import re
+import sys
+
+CODE = re.compile(r"^[PCBU][0-3][0-9A-F]{3}$")
+NULLISH = {"", "null", "n/a", "na", "none", "nil", "-", "—"}
+SEVERITIES = {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+COLUMNS = {
+    "code": "dtc code",
+    "meaning": "meaning in plain english",
+    "symptoms": "symptoms",
+    "consequences": "consequences",
+    "severity": "severity",
+}
+
+
+def blank(value):
+    return value is None or value.strip().lower() in NULLISH
+
+
+def tidy(text):
+    """One line, single spaces, capital first letter."""
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:1].upper() + text[1:]
+
+
+def sentence(text):
+    text = tidy(text)
+    return text if text.endswith((".", "!", "?")) else text + "."
+
+
+BULLET = re.compile(r"^\s*(?:\d+\s*[.)]|[-*•])\s*")
+
+
+def items(cell):
+    """'1. Rough idling\\n2. Hesitation' -> ['Rough idling', 'Hesitation'].
+
+    In a numbered list, a line without a number is the previous item wrapped
+    onto the next line ('1. ... cause your engine to\\nchoke'). Without any
+    numbers, each line is an item.
+    """
+    if blank(cell):
+        return []
+    lines = [line for line in cell.splitlines() if not blank(line)]
+    numbered = any(BULLET.match(line) for line in lines)
+    out = []
+    for line in lines:
+        if numbered and not BULLET.match(line) and out:
+            out[-1] += " " + line
+        else:
+            out.append(BULLET.sub("", line))
+    return [tidy(item) for item in out if not blank(item)]
+
+
+def sql_text(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+def sql_array(values):
+    if not values:
+        return "'{}'::text[]"
+    return "array[" + ", ".join(sql_text(v) for v in values) + "]::text[]"
+
+
+def warn(message):
+    print(f"warning: {message}", file=sys.stderr)
+
+
+def main(path):
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        header = {(h or "").strip().lower(): h for h in reader.fieldnames or []}
+        missing = [name for name in COLUMNS.values() if name not in header]
+        if missing:
+            sys.exit(f"error: CSV is missing column(s): {', '.join(missing)}")
+        col = {key: header[name] for key, name in COLUMNS.items()}
+
+        rows, seen = [], set()
+        for line_no, raw in enumerate(reader, start=2):
+            code = (raw.get(col["code"]) or "").strip().upper()
+            if blank(code):
+                warn(f"row {line_no}: no DTC code, skipped")
+                continue
+            if not CODE.match(code):
+                warn(f"row {line_no}: {code!r} is not a fault code like P0300, skipped")
+                continue
+            if code in seen:
+                sys.exit(f"error: {code} appears more than once")
+            seen.add(code)
+
+            meaning = raw.get(col["meaning"])
+            if blank(meaning):
+                warn(f"{code}: no meaning, skipped (dtc-explain can still explain it)")
+                continue
+
+            severity = (raw.get(col["severity"]) or "").strip().upper()
+            if blank(severity):
+                warn(f"{code}: no severity, using MEDIUM")
+                severity = "MEDIUM"
+            elif severity not in SEVERITIES:
+                sys.exit(f"error: {code}: severity {severity!r} is not Low, Medium, High or Critical")
+
+            rows.append((code, severity, sentence(meaning),
+                         items(raw.get(col["symptoms"])),
+                         items(raw.get(col["consequences"]))))
+
+    if not rows:
+        sys.exit("error: no usable rows")
+
+    values = ",\n".join(
+        f"  ({sql_text(code)}, {sql_text(sev)}, {sql_text(meaning)},\n"
+        f"   {sql_array(sym)},\n"
+        f"   {sql_array(cons)})"
+        for code, sev, meaning, sym, cons in rows
+    )
+
+    print(f"""-- Meko: fault code reference library from supabase/seed/dtc_catalog.csv
+-- ({len(rows)} codes). Generated by tool/dtc_catalog_csv_to_sql.py; edit the
+-- CSV and regenerate rather than editing this file.
+--
+-- Adds codes that are missing. For codes already in the library as
+-- seed_reference, replaces only what the CSV holds (meaning, severity,
+-- symptoms, consequences). Leaves short_title, costs and likely_parts as they
+-- are, and never touches rows written by dtc-explain or a mechanic.
+-- Never deletes anything. Safe to run more than once.
+--
+-- Needs 20261224130000_optional_fault_title.sql first (short_title may be
+-- empty).
+
+insert into public.dtc_catalog (code, severity, explanation, symptoms, consequences_if_ignored, source)
+select v.code, v.severity::public.notification_severity, v.explanation, v.symptoms, v.consequences, 'seed_reference'
+from (values
+{values}
+) as v(code, severity, explanation, symptoms, consequences)
+on conflict (code) do update
+set severity = excluded.severity,
+    explanation = excluded.explanation,
+    symptoms = excluded.symptoms,
+    consequences_if_ignored = excluded.consequences_if_ignored
+where public.dtc_catalog.source = 'seed_reference'
+  and (public.dtc_catalog.severity, public.dtc_catalog.explanation,
+       public.dtc_catalog.symptoms, public.dtc_catalog.consequences_if_ignored)
+      is distinct from
+      (excluded.severity, excluded.explanation,
+       excluded.symptoms, excluded.consequences_if_ignored);""")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    main(sys.argv[1])

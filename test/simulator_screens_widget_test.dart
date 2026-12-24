@@ -294,6 +294,78 @@ void main() {
       expect(find.byKey(const ValueKey('cost-basis')), findsNothing);
     });
 
+    testWidgets('a reference-library fault (no title or costs) shows cleanly', (
+      tester,
+    ) async {
+      final faults = FakeFaultBackend()..explainable = const {};
+      faults.catalog['P0143'] = referenceRow('P0143', severity: 'CRITICAL');
+      const meaning =
+          'Your engine misfired on P0143 instead of running smoothly.';
+      final session = await scannedSession(tester, faults: faults);
+      await tester.pumpWidget(app(FaultListPage(session: session)));
+
+      expect(
+        find.text(meaning),
+        findsOneWidget,
+        reason: 'list shows the meaning',
+      );
+
+      await tester.pumpWidget(
+        app(
+          FaultDetailPage(
+            notification: session.faultFor('P0143')!,
+            session: session,
+            repairStats: (_) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('P0143'), findsOneWidget);
+      expect(
+        find.text(meaning),
+        findsOneWidget,
+        reason: 'not repeated as a title',
+      );
+      expect(find.text('What this means'), findsOneWidget);
+      expect(find.text('Rough idling'), findsOneWidget);
+      expect(find.text('Can damage your engine'), findsOneWidget);
+      expect(find.text('Estimated cost to fix now'), findsNothing);
+      expect(find.text('It could then cost'), findsNothing);
+      expect(find.text('Book a repair'), findsOneWidget);
+    });
+
+    testWidgets('a fault with no symptoms or consequences hides those parts', (
+      tester,
+    ) async {
+      final session = simulatorSession([MockObdTransport(healthyCar())]);
+      await tester.pumpWidget(
+        app(
+          FaultDetailPage(
+            notification: DtcNotification.fromJson({
+              'id': 'n-P0442',
+              'vehicle_id': 'vehicle-1',
+              'code': 'P0442',
+              'severity': 'LOW',
+              'status': 'PENDING',
+              'catalog': referenceRow(
+                'P0442',
+                severity: 'LOW',
+                symptoms: const [],
+                consequences: const [],
+              ),
+            }),
+            session: session,
+            repairStats: (_) async => null,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('What this means'), findsOneWidget);
+      expect(find.text('What you may notice'), findsNothing);
+      expect(find.text('However, if not fixed soon…'), findsNothing);
+      expect(find.text('Estimated cost to fix now'), findsNothing);
+    });
+
     testWidgets('fault list explains when codes could not be saved', (
       tester,
     ) async {

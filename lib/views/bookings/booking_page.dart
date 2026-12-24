@@ -115,8 +115,12 @@ class _BookingPageState extends State<BookingPage> {
   static List<DateTime> _days(List<AppointmentSlot> slots) =>
       {for (final slot in slots) _dayOf(slot.start)}.toList()..sort();
 
-  String get _title =>
-      widget.fault?.description ?? widget.fault?.code ?? 'Vehicle check-up';
+  /// Appointment title: the fault's short title, else "Fault P0300" (the
+  /// full explanation is too long for a title).
+  String get _title => switch (widget.fault) {
+    final fault? => fault.title ?? 'Fault ${fault.code}',
+    null => 'Vehicle check-up',
+  };
 
   Future<void> _confirm() async {
     final slot = _slot;
@@ -254,7 +258,7 @@ class _BookingPageState extends State<BookingPage> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (widget.fault != null && widget.fault!.hasAnalysis)
+                    if (widget.fault?.title != null)
                       Text(
                         'Fault code ${widget.fault!.code}',
                         style: MekoTextStyles.bodySmall.copyWith(

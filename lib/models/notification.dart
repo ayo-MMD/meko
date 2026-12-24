@@ -97,8 +97,19 @@ class DtcNotification {
 
   static final RegExp _dtcPattern = RegExp(r'^[PCBU][0-3][0-9A-F]{3}$');
 
-  /// Short plain-English description, when the code has been analysed.
-  String? get description => catalog?.shortTitle ?? legacyDescription;
+  /// The catalogue's short title, when it has one ("Catalyst below
+  /// threshold"). `null` for codes explained only in [catalog]'s
+  /// explanation, and for Make.com rows.
+  String? get title => catalog?.shortTitle;
+
+  /// Plain-English description for lists, once the code has been analysed:
+  /// the short title, else the catalogue explanation, else the Make.com text.
+  String? get description {
+    final explanation = catalog?.explanation.trim();
+    return catalog?.shortTitle ??
+        (explanation == null || explanation.isEmpty ? null : explanation) ??
+        legacyDescription;
+  }
 
   bool get hasAnalysis => description != null;
 
@@ -144,9 +155,10 @@ class DtcNotification {
     final catalog = catalogJson is Map<String, dynamic>
         ? DtcCatalogEntry.fromJson(catalogJson)
         : null;
-    final legacy =
-        json['legacy_description'] as String? ??
-        (isMakeRow && codeColumn.isNotEmpty ? codeColumn : null);
+    final legacyColumn = (json['legacy_description'] as String?)?.trim();
+    final legacy = legacyColumn != null && legacyColumn.isNotEmpty
+        ? legacyColumn
+        : (isMakeRow && codeColumn.isNotEmpty ? codeColumn : null);
 
     return DtcNotification(
       id: json['id'] as String? ?? '',

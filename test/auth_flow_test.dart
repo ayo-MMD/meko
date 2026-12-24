@@ -8,15 +8,18 @@ import 'package:meko/views/onboarding/connect_vehicle_page.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
-  group('maskEmail', () {
-    test('keeps first and last character of the local part', () {
-      expect(maskEmail('dejimomodu@gmail.com'), 'd********u@gmail.com');
-      expect(maskEmail('ab@x.io'), 'a*@x.io');
-      expect(maskEmail('a@x.io'), 'a*@x.io');
+  group('looksLikeEmail', () {
+    test('accepts ordinary addresses', () {
+      expect(looksLikeEmail('driver@example.com'), isTrue);
+      expect(looksLikeEmail('first.last+meko@mail.co.uk'), isTrue);
     });
 
-    test('leaves non-emails untouched', () {
-      expect(maskEmail('not-an-email'), 'not-an-email');
+    test('rejects missing parts and spaces', () {
+      expect(looksLikeEmail(''), isFalse);
+      expect(looksLikeEmail('driver'), isFalse);
+      expect(looksLikeEmail('driver@example'), isFalse);
+      expect(looksLikeEmail('@example.com'), isFalse);
+      expect(looksLikeEmail('dri ver@example.com'), isFalse);
     });
   });
 
@@ -58,6 +61,17 @@ void main() {
     testWidgets('signed out: login screen', (tester) async {
       await tester.pumpWidget(const MekoApp());
       expect(find.byType(AuthenticationPage), findsOneWidget);
+    });
+
+    testWidgets('login asks for an email only', (tester) async {
+      await tester.pumpWidget(const MekoApp());
+      expect(find.byType(TextField), findsOneWidget);
+      expect(find.text('Enter your email'), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'not-an-email');
+      await tester.tap(find.text('Proceed'));
+      await tester.pump();
+      expect(find.text('Please enter a valid email address'), findsOneWidget);
     });
 
     testWidgets('restored session: vehicle setup, no login underneath', (

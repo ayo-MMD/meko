@@ -8,26 +8,20 @@ import '../../ui/theme/meko_colors.dart';
 import '../../ui/theme/meko_text_styles.dart';
 import '../../ui/widgets/meko_button.dart';
 
-/// Masks an email for display: `dejimomodu@gmail.com` → `d********u@gmail.com`.
+/// Rough shape check for an email address (`name@domain.tld`, no spaces).
 @visibleForTesting
-String maskEmail(String email) {
-  final at = email.indexOf('@');
-  if (at <= 0) return email;
-  final local = email.substring(0, at);
-  final domain = email.substring(at);
-  if (local.length <= 2) return '${local[0]}*$domain';
-  return '${local[0]}${'*' * (local.length - 2)}${local[local.length - 1]}'
-      '$domain';
-}
+bool looksLikeEmail(String value) =>
+    RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value);
 
 /// Authentication screen — first page of the onboarding flow.
 ///
-/// 1. The customer enters their Garage ID and Customer Username, which
-///    `verify_and_activate_customer` resolves to their account email.
-/// 2. A Magic Link is emailed to that address.
+/// 1. The customer enters the email address their garage registered.
+/// 2. A Magic Link is emailed to that address. Only the owner of the inbox
+///    can open it, and the app never looks anything up before sign-in.
 /// 3. Opening the link on this device deep-links back into the app, Supabase
-///    signs the customer in, their profile is loaded under RLS, and the
-///    onboarding continues to vehicle setup.
+///    signs the customer in, `activate_my_customer_account` marks them as
+///    joined (or reports that no customer uses this email), their profile is
+///    loaded under RLS, and the onboarding continues to vehicle setup.
 class AuthenticationPage extends StatefulWidget {
   const AuthenticationPage({super.key});
 
@@ -38,8 +32,7 @@ class AuthenticationPage extends StatefulWidget {
 enum _AuthStage { credentials, awaitingLink, signingIn }
 
 class _AuthenticationPageState extends State<AuthenticationPage> {
-  final _garageIdController = TextEditingController();
-  final _customerIdController = TextEditingController();
+  final _emailController = TextEditingController();
   StreamSubscription<AuthState>? _authSubscription;
 
   _AuthStage _stage = _AuthStage.credentials;
@@ -59,8 +52,7 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
   @override
   void dispose() {
     _authSubscription?.cancel();
-    _garageIdController.dispose();
-    _customerIdController.dispose();
+    _emailController.dispose();
     super.dispose();
   }
 
@@ -71,32 +63,11 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
   }
 
   Future<void> _handleProceed() async {
-    final garageId = _garageIdController.text.trim();
-    final customerUsername = _customerIdController.text.trim();
+    final email = _emailController.text.trim();
 
-    if (garageId.isEmpty || customerUsername.isEmpty) {
+    if (!looksLikeEmail(email)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter both Garage ID and Customer Username'),
-        ),
-      );
-      return;
-    }
-
-    setState(() => _isLoading = true);
-
-    final result = await SupabaseService.verifyAndActivateCustomer(
-      garageId: garageId,
-      customerUsername: customerUsername,
-    );
-
-    if (!mounted) return;
-
-    final email = result.userEmail;
-    if (!result.success || email == null || email.isEmpty) {
-      setState(() => _isLoading = false);
-      _showError(
-        result.message ?? 'Verification failed. Please check your credentials.',
+        const SnackBar(content: Text('Please enter a valid email address')),
       );
       return;
     }
@@ -123,6 +94,24 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
   Future<void> _completeSignIn() async {
     if (!mounted || _stage == _AuthStage.signingIn) return;
     setState(() => _stage = _AuthStage.signingIn);
+
+    final isCustomer = await SupabaseService.activateCustomerAccount();
+    if (!mounted) return;
+    if (isCustomer == false) {
+      await SupabaseService.signOut();
+      if (!mounted) return;
+      setState(() {
+        _stage = _AuthStage.credentials;
+        _email = null;
+      });
+      _showError(
+        "We couldn't find a Meko account for this email. Ask your garage "
+        'to add you, then try again.',
+      );
+      return;
+    }
+    // `null` means the call failed (e.g. offline): carry on, because the
+    // sign-in itself succeeded and the next launch marks them as joined.
 
     await SupabaseService.loadCurrentUserProfile();
     if (!mounted) return;
@@ -164,7 +153,7 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          'Enter your garage ID and customer username',
+          'Enter the email address your garage has for you',
           style: MekoTextStyles.bodyLarge.copyWith(
             color: MekoColors.textSecondary,
           ),
@@ -172,21 +161,13 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
 
         const SizedBox(height: 40),
 
-        // --- Garage ID Field ---
+        // --- Email Field ---
         TextField(
-          controller: _garageIdController,
-          decoration: const InputDecoration(hintText: 'Enter your Garage ID'),
-          textInputAction: TextInputAction.next,
-        ),
-
-        const SizedBox(height: 16),
-
-        // --- Customer Username Field ---
-        TextField(
-          controller: _customerIdController,
-          decoration: const InputDecoration(
-            hintText: 'Enter your customer username',
-          ),
+          controller: _emailController,
+          decoration: const InputDecoration(hintText: 'Enter your email'),
+          keyboardType: TextInputType.emailAddress,
+          autocorrect: false,
+          autofillHints: const [AutofillHints.email],
           textInputAction: TextInputAction.done,
           onSubmitted: (_) => _handleProceed(),
         ),
@@ -225,7 +206,7 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
         ),
         const SizedBox(height: 8),
         Text(
-          'We sent a sign-in link to ${maskEmail(email)}. '
+          'We sent a sign-in link to $email. '
           'Open it on this device to continue.',
           style: MekoTextStyles.bodyLarge.copyWith(
             color: MekoColors.textSecondary,
@@ -244,7 +225,7 @@ class _AuthenticationPageState extends State<AuthenticationPage> {
               _stage = _AuthStage.credentials;
               _email = null;
             }),
-            child: const Text('Use a different account'),
+            child: const Text('Use a different email'),
           ),
         ),
         const SizedBox(height: 20),

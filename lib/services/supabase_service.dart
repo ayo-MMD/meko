@@ -9,48 +9,6 @@ import '../core/env_config.dart';
 import '../core/exceptions.dart';
 import '../models/app_user.dart';
 
-/// Response payload from `verify_and_activate_customer` RPC.
-class VerificationResult {
-  const VerificationResult({
-    required this.success,
-    this.userEmail,
-    this.message,
-  });
-
-  final bool success;
-  final String? userEmail;
-  final String? message;
-
-  factory VerificationResult.fromList(List<dynamic> list) {
-    if (list.isEmpty) {
-      return const VerificationResult(
-        success: false,
-        message: 'No response received from verification server.',
-      );
-    }
-    final item = list.first;
-    if (item is Map<String, dynamic>) {
-      return VerificationResult(
-        success: item['success'] == true,
-        userEmail: item['user_email'] as String?,
-        message: item['message'] as String?,
-      );
-    }
-    return const VerificationResult(
-      success: false,
-      message: 'Unexpected response format from server.',
-    );
-  }
-
-  factory VerificationResult.fromMap(Map<String, dynamic> map) {
-    return VerificationResult(
-      success: map['success'] == true,
-      userEmail: map['user_email'] as String?,
-      message: map['message'] as String?,
-    );
-  }
-}
-
 /// Supabase credentials resolved from `.env`.
 typedef SupabaseCredentials = ({String url, String publicKey});
 
@@ -156,33 +114,19 @@ class SupabaseService {
     }
   }
 
-  /// Calls `rpc/verify_and_activate_customer` with the provided garage ID and username.
-  static Future<VerificationResult> verifyAndActivateCustomer({
-    required String garageId,
-    required String customerUsername,
-  }) async {
+  /// Marks the signed-in customer as joined (`activate_my_customer_account`).
+  ///
+  /// The database finds the customer from the verified email in the session,
+  /// so nothing about other customers can be looked up from the app.
+  /// Returns `true` for a Meko customer, `false` when no customer uses this
+  /// email, and `null` when the call itself failed (e.g. offline).
+  static Future<bool?> activateCustomerAccount() async {
     try {
-      final response = await client.rpc(
-        'verify_and_activate_customer',
-        params: {
-          'p_garage_id': garageId,
-          'p_customer_username': customerUsername,
-        },
-      );
-
-      if (response is List) {
-        return VerificationResult.fromList(response);
-      } else if (response is Map<String, dynamic>) {
-        return VerificationResult.fromMap(response);
-      }
-
-      return VerificationResult(
-        success: response == true,
-        message: response?.toString(),
-      );
+      final response = await client.rpc('activate_my_customer_account');
+      return response == true;
     } catch (e) {
-      debugPrint('Error calling verify_and_activate_customer: $e');
-      return VerificationResult(success: false, message: e.toString());
+      debugPrint('Error calling activate_my_customer_account: $e');
+      return null;
     }
   }
 
